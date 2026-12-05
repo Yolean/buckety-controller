@@ -1,0 +1,37 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  // Run as `turbo run <task>`; checks, compile and contain.
+  //
+  // None of the tasks is cached: the Go toolchain is not an input that turbo hashes, and a
+  // cache hit after a toolchain bump would report a pass, or skip a push, without running
+  // anything.
+  "globalPassThroughEnv": [
+    // Go and the tools around it find their state through these
+    "GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB",
+    "GOPRIVATE", "GONOSUMDB", "TMPDIR",
+    // the registry credentials crane and contain read
+    "DOCKER_CONFIG"
+  ],
+  "tasks": {
+    // as CI's e2e job: vet, unit tests, and the generated CR schemas committed
+    "checks": {
+      "cache": false,
+      "outputs": []
+    },
+    // `go build ./...` compiles every package and writes no files; the controller binary
+    // is scripts/build-image.sh's, in contain
+    "build": {
+      "cache": false,
+      "outputs": []
+    },
+    // scripts/contain.sh: scripts/build-image.sh with the release pin's tag, as CI's e2e
+    // job builds it, failing unless the digest is the pin; target/oci/index.json holds
+    // the digest
+    "contain": {
+      "cache": false,
+      // IMAGE: the image reference crane pushes to; unset, nothing is pushed
+      "env": ["IMAGE"],
+      "outputs": ["target/oci/**", "target/linux/**"]
+    }
+  }
+}
