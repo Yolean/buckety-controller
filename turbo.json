@@ -20,7 +20,7 @@
     },
     // `go build ./...` compiles every package and writes no files; the controller binary
     // is scripts/build-image.sh's, in contain
-    "build": {
+    "compile": {
       "cache": false,
       "outputs": []
     },

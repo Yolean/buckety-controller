@@ -5,7 +5,7 @@
   "packageManager": "npm@10.9.2",
   "scripts": {
     "checks": "go vet ./... && go test ./... && go run ./scripts/gen-cr-schemas && git diff --exit-code -- schema/",
-    "build": "go build ./...",
+    "compile": "go build ./...",
     "contain": "scripts/contain.sh"
   }
 }
