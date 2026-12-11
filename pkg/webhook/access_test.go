@@ -150,6 +150,12 @@ func TestAccessValidatedByItsDriver(t *testing.T) {
 	toRW := invalid.DeepCopy()
 	toRW.Spec.Role = bucketyv1.RoleReadWrite
 	wantDenied(t, review(t, v, "BucketyAccess", admissionv1.Update, toRW, invalid), "required for role ReadWrite")
+
+	// The controller's write of a defaultAccess admitted under
+	// earlier rules: left to the reconciler.
+	implicit := access("site-a", "ops-default", "ops", bucketyv1.RoleReadWrite, nil)
+	implicit.Labels = map[string]string{bucketyv1.LabelImplicit: "true"}
+	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create, implicit, nil))
 }
 
 func TestDefaultAccessValidated(t *testing.T) {

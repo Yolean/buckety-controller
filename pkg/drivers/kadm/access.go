@@ -103,6 +103,9 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 	if err != nil {
 		return registry.GrantResult{}, err
 	}
+	if d.isAdmin(user) {
+		return registry.GrantResult{}, fmt.Errorf("kadm: access %s/%s would be the controller's own user %q", req.AccessNamespace, req.AccessName, user)
+	}
 	principal := "User:" + user
 	want := wantACLs(req.BucketyName, req.Role, req.Parameters[paramConsumerGroupPrefix])
 
@@ -161,7 +164,7 @@ func (d *Driver) RevokeAccess(ctx context.Context, principal string) error {
 		return nil
 	}
 	user, ok := strings.CutPrefix(principal, "User:")
-	if !ok || !userRE.MatchString(user) {
+	if !ok || !userRE.MatchString(user) || d.isAdmin(user) {
 		return fmt.Errorf("kadm: refusing to revoke principal %q: the driver mints only User:<namespace>.<accessName>", principal)
 	}
 	if err := d.alignACLs(ctx, principal, nil); err != nil {
@@ -244,6 +247,11 @@ func userName(namespace, name string) (string, error) {
 		return "", fmt.Errorf("kadm: access %s/%s does not make a username of the form <namespace>.<accessName>", namespace, name)
 	}
 	return u, nil
+}
+
+// isAdmin reports whether user is the controller's own.
+func (d *Driver) isAdmin(user string) bool {
+	return d.cfg != nil && d.cfg.Admin != nil && d.cfg.Admin.Username == user
 }
 
 // ---- credentials ----
@@ -374,9 +382,11 @@ func sortACLs(s []acl) {
 	sort.Slice(s, func(i, j int) bool { return s[i].String() < s[j].String() })
 }
 
-// alignACLs makes principal's ACLs exactly want: missing ones are
-// created and every other ACL naming the principal is deleted,
-// whatever wrote it. want nil deletes them all.
+// alignACLs makes principal's ALLOW ACLs exactly want: missing ones
+// are created and every other ALLOW naming the principal is deleted,
+// whatever wrote it. DENY entries are left alone, so an operator can
+// quarantine an access without the next pass undoing it; want nil
+// (revocation) deletes them too.
 func (d *Driver) alignACLs(ctx context.Context, principal string, want []acl) error {
 	have, err := d.describeACLs(ctx, principal)
 	if err != nil {
@@ -391,6 +401,9 @@ func (d *Driver) alignACLs(ctx context.Context, principal string, want []acl) er
 	for _, a := range have {
 		if a.exact && wanted[a.acl] {
 			held[a.acl] = true
+			continue
+		}
+		if a.permission == kmsg.ACLPermissionTypeDeny && want != nil {
 			continue
 		}
 		extraACLs = append(extraACLs, a)

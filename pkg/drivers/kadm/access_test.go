@@ -35,7 +35,11 @@ func TestDecodeConfig(t *testing.T) {
 		// y-cluster's envsubst policy rejects ${...} outside tagged fields.
 		{"reference in an untagged field", `{"seedBrokers":["${X}"]}`, "seedBrokers"},
 		{"bad client protocol", `{"seedBrokers":["k:9092"],"securityProtocol":"PLAINTEXT"}`, "must be SASL_SSL or SASL_PLAINTEXT"},
-		{"sasl_ssl clients over a plaintext admin connection", `{"seedBrokers":["k:9092"],"securityProtocol":"SASL_SSL"}`, "needs an encrypted admin connection"},
+		{"sasl_ssl clients over a plaintext admin connection", `{"seedBrokers":["k:9092"],"securityProtocol":"SASL_SSL"}`, "needs the controller to authenticate"},
+		{"sasl_ssl clients over a sasl_plaintext admin connection", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"u","password":"p"},"securityProtocol":"SASL_SSL"}`, "needs an encrypted admin connection"},
+		{"scoped with an anonymous TLS admin", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SSL"},"securityProtocol":"SASL_SSL"}`, "needs the controller to authenticate"},
+		{"scoped with a dotted admin username", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"kafka.admin","password":"p"},"securityProtocol":"SASL_PLAINTEXT"}`, "without a dot"},
+		{"dotted admin username without per-access credentials", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"kafka.admin","password":"p"}}`, ""},
 		{"sasl admin without password", `{"seedBrokers":["k:9095"],"admin":{"securityProtocol":"SASL_SSL","username":"u"}}`, "admin.password are required"},
 		{"plaintext admin with a credential", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"PLAINTEXT","username":"u","password":"p"}}`, "need admin.securityProtocol"},
 		{"admin without protocol", `{"seedBrokers":["k:9092"],"admin":{}}`, "admin.securityProtocol"},
@@ -160,6 +164,9 @@ func TestRevokeAccessRefusesForeignPrincipals(t *testing.T) {
 		err := d.RevokeAccess(context.Background(), p)
 		checkErr(t, err, "refusing to revoke")
 	}
+	// The controller's own user, whatever its name.
+	own := &Driver{cfg: &Config{Admin: &AdminConfig{SecurityProtocol: protocolSASLSSL, Username: "kafka.admin", Password: "p"}}}
+	checkErr(t, own.RevokeAccess(context.Background(), "User:kafka.admin"), "refusing to revoke")
 }
 
 func TestGrantAccessWithoutSecurityProtocol(t *testing.T) {
@@ -246,15 +253,24 @@ func TestCAFromSecret(t *testing.T) {
 	if _, err := drv.ca(context.Background()); err == nil || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("read error: %v", err)
 	}
+	// A failure is answered from memory until caTTL has passed.
 	readErr = nil
+	data = map[string][]byte{"ca.crt": ca}
+	if _, err := drv.ca(context.Background()); err == nil || reads != 1 {
+		t.Fatalf("failure not remembered: %d reads, %v", reads, err)
+	}
+	now = now.Add(caTTL)
 	data = map[string][]byte{"tls.crt": ca}
 	if _, err := drv.ca(context.Background()); err == nil || !strings.Contains(err.Error(), "holds no PEM certificate") {
 		t.Fatalf("missing key: %v", err)
 	}
-	data = map[string][]byte{"ca.crt": ca}
+	now = now.Add(caTTL)
+	// A bundle with a private key: only the certificate is kept.
+	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("not a real key")})
+	data = map[string][]byte{"ca.crt": append(append([]byte{}, key...), ca...)}
 	b, err := drv.ca(context.Background())
 	if err != nil || string(b.pem) != string(ca) || b.pool == nil {
-		t.Fatalf("ca = %v", err)
+		t.Fatalf("ca = %q, %v", b.pem, err)
 	}
 	n := reads
 	now = now.Add(caTTL / 2)
@@ -264,6 +280,12 @@ func TestCAFromSecret(t *testing.T) {
 	now = now.Add(caTTL)
 	if _, err := drv.ca(context.Background()); err != nil || reads != n+1 {
 		t.Errorf("not read again after caTTL (%d reads, err %v)", reads-n, err)
+	}
+	// A failed re-read keeps the CA read before.
+	now = now.Add(caTTL)
+	readErr = errors.New("apiserver unavailable")
+	if b, err := drv.ca(context.Background()); err != nil || string(b.pem) != string(ca) {
+		t.Errorf("failed re-read: %v", err)
 	}
 }
 

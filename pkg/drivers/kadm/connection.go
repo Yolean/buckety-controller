@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 
@@ -67,10 +69,14 @@ func (d *Driver) dialTLS(ctx context.Context, network, host string) (net.Conn, e
 
 // caCache holds the CA last read from caSecret.
 type caCache struct {
-	mu      sync.Mutex
-	read    registry.SecretReader
-	pem     []byte
-	pool    *x509.CertPool
+	mu   sync.Mutex
+	read registry.SecretReader
+	pem  []byte
+	pool *x509.CertPool
+	// err is the last read's failure while no CA was read yet; it is
+	// answered until caTTL has passed, so a missing Secret costs one
+	// API read a minute, not one per connection.
+	err     error
 	fetched time.Time
 }
 
@@ -95,24 +101,60 @@ func (d *Driver) ca(ctx context.Context) (caBundle, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := d.clock()
-	if c.pool != nil && now.Sub(c.fetched) < caTTL {
-		return caBundle{pem: c.pem, pool: c.pool}, nil
+	if now.Sub(c.fetched) < caTTL {
+		if c.pool != nil {
+			return caBundle{pem: c.pem, pool: c.pool}, nil
+		}
+		if c.err != nil {
+			return caBundle{}, c.err
+		}
 	}
 	ref := d.cfg.CASecret
 	if c.read == nil {
 		return caBundle{}, fmt.Errorf("kadm: caSecret %s/%s: no Secret reader is wired to the driver", ref.Namespace, ref.Name)
 	}
-	data, err := c.read(ctx, ref.Namespace, ref.Name)
+	b, err := readCA(ctx, c.read, ref)
+	c.fetched = now
+	if err != nil {
+		if c.pool != nil {
+			// The CA read before stays valid: an API server blip must
+			// not break every new connection. The failure is retried
+			// after caTTL.
+			logr.FromContextOrDiscard(ctx).Error(err, "kadm: keeping the CA read before")
+			return caBundle{pem: c.pem, pool: c.pool}, nil
+		}
+		c.err = err
+		return caBundle{}, err
+	}
+	c.pem, c.pool, c.err = b.pem, b.pool, nil
+	return b, nil
+}
+
+// readCA reads caSecret. Only its CERTIFICATE blocks are kept, so
+// that a key pointing at a bundle with a private key does not copy
+// the key into every access Secret.
+func readCA(ctx context.Context, read registry.SecretReader, ref *SecretKeyRef) (caBundle, error) {
+	data, err := read(ctx, ref.Namespace, ref.Name)
 	if err != nil {
 		return caBundle{}, fmt.Errorf("kadm: read caSecret %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
-	pem := data[ref.Key]
+	var certs []byte
+	rest := data[ref.Key]
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type == "CERTIFICATE" {
+			certs = append(certs, pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})...)
+		}
+	}
 	pool := x509.NewCertPool()
-	if len(pem) == 0 || !pool.AppendCertsFromPEM(pem) {
+	if len(certs) == 0 || !pool.AppendCertsFromPEM(certs) {
 		return caBundle{}, fmt.Errorf("kadm: caSecret %s/%s: key %q holds no PEM certificate", ref.Namespace, ref.Name, ref.Key)
 	}
-	c.pem, c.pool, c.fetched = pem, pool, now
-	return caBundle{pem: pem, pool: pool}, nil
+	return caBundle{pem: certs, pool: pool}, nil
 }
 
 func (d *Driver) clock() time.Time {

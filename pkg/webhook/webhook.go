@@ -246,6 +246,13 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 	if v.Reader == nil {
 		return admission.Allowed("")
 	}
+	if access.Labels[bucketyv1.LabelImplicit] == "true" {
+		// The controller's own write of a defaultAccess, validated with
+		// its Buckety. A defaultAccess admitted under earlier rules
+		// must not loop on denied creates: its reconciler surfaces
+		// InvalidParameters on the access instead.
+		return admission.Allowed("")
+	}
 	var bky bucketyv1.Buckety
 	if err := v.Reader.Get(ctx, client.ObjectKey{Namespace: access.Namespace, Name: access.Spec.BucketyRef.Name}, &bky); err != nil {
 		if apierrors.IsNotFound(err) {

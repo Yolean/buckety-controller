@@ -139,11 +139,23 @@ func (c *Config) validate() error {
 			return fmt.Errorf("admin.securityProtocol %q must be one of %s, %s, %s, %s", a.SecurityProtocol, protocolPlaintext, protocolSSL, protocolSASLPlaintext, protocolSASLSSL)
 		}
 	}
+	if c.SecurityProtocol != "" && !saslProtocol(adminProtocol) {
+		// Without SASL the controller is User:ANONYMOUS, which would
+		// have to be a super user: every client of that listener
+		// would bypass the ACLs the driver writes.
+		return fmt.Errorf("securityProtocol %s needs the controller to authenticate: set admin.securityProtocol to %s or %s with admin.username and admin.password", c.SecurityProtocol, protocolSASLSSL, protocolSASLPlaintext)
+	}
 	if c.SecurityProtocol == protocolSASLSSL && !tlsProtocol(adminProtocol) {
 		// AlterUserScramCredentials carries the salted password, from
 		// which SCRAM derives the client key: minting over plaintext
 		// would hand every credential to whoever sees the traffic.
-		return fmt.Errorf("securityProtocol %s needs an encrypted admin connection, since minted credentials travel on it: set admin.securityProtocol to %s (or %s)", protocolSASLSSL, protocolSASLSSL, protocolSSL)
+		return fmt.Errorf("securityProtocol %s needs an encrypted admin connection, since minted credentials travel on it: set admin.securityProtocol to %s", protocolSASLSSL, protocolSASLSSL)
+	}
+	if c.SecurityProtocol != "" && userRE.MatchString(c.Admin.Username) {
+		// Such a name is also <namespace>.<accessName> of some
+		// BucketyAccess, which would mint over the controller's own
+		// credential.
+		return fmt.Errorf("admin.username %q has the form <namespace>.<accessName> of per-access users; pick a name without a dot", c.Admin.Username)
 	}
 	if s := c.CASecret; s != nil {
 		if s.Namespace == "" || s.Name == "" {

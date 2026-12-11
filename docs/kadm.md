@@ -24,16 +24,17 @@ and the topic lifecycle end to end against Redpanda.
 | `seedBrokers` | Required. `host:port` list the controller connects to. |
 | `clientID` | Kafka client id of the controller. |
 | `admin.securityProtocol` | The controller's own connection: `PLAINTEXT` (the default without `admin`), `SSL`, `SASL_PLAINTEXT` or `SASL_SSL`. |
-| `admin.username`, `admin.password` | The controller's SCRAM-SHA-512 credential, required with the SASL protocols. `${VAR}` is substituted from the controller's environment, so the password can come from a Secret. |
-| `securityProtocol` | `SASL_SSL` or `SASL_PLAINTEXT` turns on per-access credentials and is written into every access Secret. Omitted: the v0.1 behaviour. `SASL_SSL` requires a TLS `admin.securityProtocol`, since minted credentials travel on the admin connection. |
+| `admin.username`, `admin.password` | The controller's SCRAM-SHA-512 credential, required with the SASL protocols. `${VAR}` is substituted from the controller's environment, so the password can come from a Secret. With `securityProtocol` set the username must not contain a dot, so that no access can be named like it. |
+| `securityProtocol` | `SASL_SSL` or `SASL_PLAINTEXT` turns on per-access credentials and is written into every access Secret. Omitted: the v0.1 behaviour. It requires a SASL `admin.securityProtocol` (without one the controller would be `User:ANONYMOUS`, which would have to be a super user that every client of the listener could act as), and `SASL_SSL` requires `admin.securityProtocol: SASL_SSL`, since minted credentials travel on the admin connection. |
 | `clientBootstrap` | The `bootstrap` written into access Secrets, a comma-separated `host:port` list. Defaults to `seedBrokers`. Set it when clients use another listener than the controller. |
-| `caSecret.namespace`, `caSecret.name`, `caSecret.key` | A Secret holding the PEM CA of the brokers' certificates (`key` defaults to `ca.crt`). The controller verifies its TLS admin connection against it and copies it into access Secrets as `ca.crt` under `SASL_SSL`. Without it, TLS uses the system roots and Secrets carry no `ca.crt`. |
+| `caSecret.namespace`, `caSecret.name`, `caSecret.key` | A Secret holding the PEM CA of the brokers' certificates (`key` defaults to `ca.crt`). The controller verifies its TLS admin connection against it and copies its certificates (nothing else) into access Secrets as `ca.crt` under `SASL_SSL`. Without it, TLS uses the system roots and Secrets carry no `ca.crt`. |
 | `allowedNamePrefixes` | Not a driver key: set on the backend entry, next to `config`. See *Name prefixes*. |
 
 The CA is read through the API server (the controller can read
 Secrets in every namespace) and cached for a minute, so a renewed
 CA reaches new grants and connections within a minute; Secrets
-already minted get it on their next reconcile.
+already minted get it on their next reconcile. A failed re-read
+keeps the CA read before.
 
 SASL_SSL with a CA from cert-manager:
 
@@ -64,6 +65,8 @@ SASL_PLAINTEXT on a development cluster:
 backends:
 - name: dev-kafka
   driver: kadm
+  allowedNamePrefixes:
+  - ${namespace}.
   config:
     seedBrokers:
     - bootstrap.kafka.svc.cluster.local:9094
@@ -142,10 +145,17 @@ any host:
 | `Writer` | WRITE, DESCRIBE, DESCRIBE_CONFIGS | none |
 | `ReadWrite` | READ, WRITE, DESCRIBE, DESCRIBE_CONFIGS | READ |
 
-Every reconcile corrects the principal's ACLs to exactly this set:
-missing ones are created and any other ACL of the principal is
-deleted, including ones added by hand. A deleted credential is
-created again with the password in the Secret.
+Every reconcile corrects the principal's ALLOW ACLs to exactly this
+set: missing ones are created and any other ALLOW of the principal
+is deleted, including ones added by hand. DENY ACLs are left alone,
+so an operator can quarantine an access (revocation deletes them
+too). A deleted credential is created again with the password in
+the Secret. A SCRAM user of the same name made by something else is
+taken over: its password is replaced and its ACLs aligned.
+
+Per-access credentials isolate namespaces only together with
+*Name prefixes* below: without `allowedNamePrefixes`, a namespace
+can name, and with adoption claim, another namespace's topic.
 
 **consumerGroupPrefix** is the one access parameter. It must start
 with the access's namespace and a dot (`shop.orders-reader`), so
@@ -182,9 +192,13 @@ deleting the Secret rotates it.
 **Revocation.** Deleting a `BucketyAccess` deletes its ACLs and its
 SCRAM credential before its finalizer is released; the Secret goes
 with it (owner reference). Connections already authenticated lose
-their grants at once and are closed at their next reauthentication. `RevokeAccess` refuses any
-principal that is not `User:<dns-label>.<name>`, so a tampered
-status can never name `buckety-controller` or another tool's user.
+their grants at once and are closed at their next reauthentication.
+`RevokeAccess` refuses any principal that is not
+`User:<dns-label>.<name>` and the controller's own user, so a
+tampered `status.principal` cannot name `buckety-controller`. It
+can still name another access's user: as for mysql, whoever can
+write `BucketyAccess` status (by RBAC, only the controller) is
+trusted within the per-access users.
 
 ## The access Secret
 
@@ -235,8 +249,19 @@ same credentials work again once the name is allowed).
 
 A backend without `securityProtocol` and `admin` behaves as v0.1:
 plaintext admin connection, `bootstrap` and `topic` in every
-Secret, `status.principal: kadm-root`. Turning on
-`securityProtocol` for a backend with existing accesses mints a
-credential for each on its next reconcile and adds the keys to its
-Secret; clients that ignore them keep working only as long as their
-listener does not require SASL.
+Secret, `status.principal: kadm-root`.
+
+Turning on `securityProtocol` for a backend with existing accesses
+mints a credential for each valid access on its next reconcile and
+adds the keys to its Secret. Before that:
+
+1. give every `Reader` and `ReadWrite` access a
+   `consumerGroupPrefix` (an access without `role` is `ReadWrite`):
+   without one it turns `Ready=False InvalidParameters`, is not
+   granted, and its Secret keeps only `bootstrap` and `topic`;
+2. set every `defaultAccess` to `role: Writer`, or replace it with
+   explicit accesses, since it carries no parameters;
+3. set `allowedNamePrefixes`, and annotate the Namespaces whose
+   existing topics are outside the prefixes;
+4. move clients to the new keys before their listener requires
+   SASL.

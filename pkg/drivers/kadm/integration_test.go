@@ -266,9 +266,32 @@ func TestIntegration(t *testing.T) {
 		if err := d.alignACLs(ctx, p, wantACLs(topic, "Writer", "")); err != nil {
 			t.Fatal(err)
 		}
+		// A DENY, as an operator quarantining the access would add.
+		deny := kmsg.NewCreateACLsRequestCreation()
+		deny.ResourceType, deny.ResourceName, deny.ResourcePatternType = kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral
+		deny.Principal, deny.Host, deny.Operation, deny.PermissionType = p, "*", kmsg.ACLOperationWrite, kmsg.ACLPermissionTypeDeny
+		dreq := kmsg.NewPtrCreateACLsRequest()
+		dreq.Creations = append(dreq.Creations, deny)
+		if resp, err := dreq.RequestWith(ctx, d.kclient); err != nil || resp.Results[0].ErrorCode != 0 {
+			t.Fatalf("create DENY: %v %+v", err, resp)
+		}
 		reader = grant(t, "reader", "Reader", map[string]string{"consumerGroupPrefix": run + ".reader"}, reader.SecretData)
-		if got, want := aclsOf(t, d, p), aclStrings(wantACLs(topic, "Reader", run+".reader")); !slices.Equal(got, want) {
-			t.Errorf("ACLs after drift: %v, want %v", got, want)
+		have, err := d.describeACLs(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var allows []string
+		denies := 0
+		for _, a := range have {
+			if a.permission == kmsg.ACLPermissionTypeDeny {
+				denies++
+				continue
+			}
+			allows = append(allows, a.String())
+		}
+		slices.Sort(allows)
+		if want := aclStrings(wantACLs(topic, "Reader", run+".reader")); !slices.Equal(allows, want) || denies != 1 {
+			t.Errorf("ACLs after drift: ALLOW %v (want %v), %d DENY (want 1)", allows, want, denies)
 		}
 		// The credential deleted by hand comes back on the next pass.
 		if _, err := d.aclient.AlterUserSCRAMs(ctx, []kadm.DeleteSCRAM{{User: run + ".reader", Mechanism: kadm.ScramSha512}}, nil); err != nil {

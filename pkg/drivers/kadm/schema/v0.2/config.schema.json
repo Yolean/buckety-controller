@@ -28,7 +28,7 @@
         },
         "username": {
           "type": "string",
-          "description": "SCRAM-SHA-512 username, required with SASL_*. Supports ${VAR}."
+          "description": "SCRAM-SHA-512 username, required with SASL_*. With securityProtocol set it must not contain a dot, since <namespace>.<accessName> names per-access users. Supports ${VAR}."
         },
         "password": {
           "type": "string",
@@ -44,17 +44,17 @@
     "securityProtocol": {
       "type": "string",
       "enum": ["SASL_SSL", "SASL_PLAINTEXT"],
-      "description": "The clients' protocol, written to access Secrets. Set, each BucketyAccess gets a SCRAM-SHA-512 user <namespace>.<accessName> with ACLs by role, and Reader and ReadWrite accesses need parameters.consumerGroupPrefix. SASL_SSL needs an admin connection with TLS. Omit for the v0.1 behaviour: every access gets bootstrap and topic only."
+      "description": "The clients' protocol, written to access Secrets. Set, each BucketyAccess gets a SCRAM-SHA-512 user <namespace>.<accessName> with ACLs by role, and Reader and ReadWrite accesses need parameters.consumerGroupPrefix. It needs an admin connection with SASL (SASL_SSL for SASL_SSL clients) and an admin username without a dot. Omit for the v0.1 behaviour: every access gets bootstrap and topic only."
     },
     "caSecret": {
       "type": "object",
       "additionalProperties": false,
       "required": ["namespace", "name"],
-      "description": "Secret, in any namespace, holding the CA that signed the brokers' certificate (cert-manager's ca.crt). Read through the Kubernetes API, re-read every minute: it verifies brokers on a TLS admin connection and is copied into access Secrets as ca.crt when securityProtocol is SASL_SSL.",
+      "description": "Secret, in any namespace, holding the CA that signed the brokers' certificate (cert-manager's ca.crt). Read through the Kubernetes API, re-read every minute (a failed re-read keeps the CA read before): it verifies brokers on a TLS admin connection and is copied into access Secrets as ca.crt when securityProtocol is SASL_SSL.",
       "properties": {
         "namespace": {"type": "string", "minLength": 1},
         "name": {"type": "string", "minLength": 1},
-        "key": {"type": "string", "description": "Key holding the PEM CA. Default: ca.crt."}
+        "key": {"type": "string", "description": "Key holding the PEM CA. Default: ca.crt. Only its CERTIFICATE blocks are used and copied."}
       }
     }
   }
