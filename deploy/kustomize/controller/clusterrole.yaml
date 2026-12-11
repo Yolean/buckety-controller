@@ -21,6 +21,12 @@ rules:
 - apiGroups: [""]
   resources: [secrets]
   verbs: [get, list, watch, create, update, patch, delete]
+# Namespaces are read and watched for the annotation
+# buckety.yolean.se/allowed-name-prefixes, and only when a backend
+# sets allowedNamePrefixes.
+- apiGroups: [""]
+  resources: [namespaces]
+  verbs: [get, list, watch]
 - apiGroups: [""]
   resources: [events]
   verbs: [create, patch]

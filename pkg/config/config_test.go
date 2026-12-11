@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
 )
 
@@ -173,5 +174,96 @@ backends:
 	_, err := Load(dir)
 	if err == nil || !strings.Contains(err.Error(), "parameters.location") {
 		t.Fatalf("non-templated ${...} default: %v", err)
+	}
+}
+
+func TestLoadAllowedNamePrefixes(t *testing.T) {
+	registry.Register("cfgstub3", "0.0.1", func(json.RawMessage) (registry.Driver, error) {
+		return stubDriver{}, nil
+	})
+	load := func(t *testing.T, prefixes string) (Backend, error) {
+		t.Helper()
+		dir := t.TempDir()
+		y := "backends:\n- name: be\n  driver: cfgstub3\n  defaults:\n    zone: eu\n" + prefixes
+		if err := os.WriteFile(filepath.Join(dir, Filename), []byte(y), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		l, err := Load(dir)
+		if err != nil {
+			return Backend{}, err
+		}
+		return l.Backends["be"], nil
+	}
+	b, err := load(t, "")
+	if err != nil || b.RestrictsNames() {
+		t.Fatalf("no allowedNamePrefixes: restricts=%v err=%v", b.RestrictsNames(), err)
+	}
+	b, err = load(t, "  allowedNamePrefixes:\n")
+	if err != nil || b.RestrictsNames() {
+		t.Fatalf("null allowedNamePrefixes: restricts=%v err=%v", b.RestrictsNames(), err)
+	}
+	b, err = load(t, "  allowedNamePrefixes: []\n")
+	if err != nil || !b.RestrictsNames() || len(b.AllowedNamePrefixes) != 0 {
+		t.Fatalf("empty allowedNamePrefixes: %+v err=%v", b.AllowedNamePrefixes, err)
+	}
+	b, err = load(t, "  allowedNamePrefixes:\n  - site-${namespace}.\n  - ${backend.zone}-${namespace}.\n")
+	if err != nil || len(b.AllowedNamePrefixes) != 2 {
+		t.Fatalf("templated prefixes: %+v err=%v", b.AllowedNamePrefixes, err)
+	}
+	for _, bad := range []string{
+		"  allowedNamePrefixes:\n  - ${name}.\n",
+		"  allowedNamePrefixes:\n  - ${label['x']}.\n",
+		"  allowedNamePrefixes:\n  - ${backend.nope}.\n",
+		"  allowedNamePrefixes:\n  - ''\n",
+		"  allowedNamePrefixes: site-\n",
+	} {
+		if _, err := load(t, bad); err == nil || !strings.Contains(err.Error(), "allowedNamePrefixes") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}
+
+func TestCheckName(t *testing.T) {
+	b := Backend{Name: "stream", Defaults: map[string]string{"zone": "eu"}, AllowedNamePrefixes: []string{"site-${namespace}."}}
+	ann := func(v string) map[string]string {
+		return map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: v}
+	}
+	cases := []struct {
+		name, resolved, namespace string
+		annotations               map[string]string
+		wantErr                   string
+	}{
+		{"own prefix", "site-a.operations.001", "a", nil, ""},
+		{"another namespace's topic", "site-b.operations.001", "a", nil, `does not start with a prefix namespace "a" may use`},
+		{"dot ends the prefix", "site-a-b.operations.001", "a", nil, "does not start"},
+		{"prefix without the dot", "site-a", "a", nil, "does not start"},
+		{"annotation", "keycloak-v3-events.001", "keycloak-v3", ann("keycloak-v3-events."), ""},
+		{"annotation list with spaces", "site-r.user-states.table.json.001", "b", ann(" keycloak-v3-events. , site-r.user-states. "), ""},
+		{"annotation does not widen", "site-r.operations.001", "b", ann("site-r.user-states."), "does not start"},
+		{"empty annotation entries", "x", "b", ann(", ,"), "does not start"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := b.CheckName(c.resolved, c.namespace, c.annotations)
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("err = %v, want %q", err, c.wantErr)
+			}
+		})
+	}
+	if err := (Backend{}).CheckName("anything", "a", nil); err != nil {
+		t.Errorf("unrestricted backend: %v", err)
+	}
+	only := Backend{Name: "s", AllowedNamePrefixes: []string{}}
+	if err := only.CheckName("x.y", "a", nil); err == nil || !strings.Contains(err.Error(), "no names") {
+		t.Errorf("annotation-only backend without annotation: %v", err)
+	}
+	if err := only.CheckName("x.y", "a", ann("x.")); err != nil {
+		t.Errorf("annotation-only backend: %v", err)
 	}
 }

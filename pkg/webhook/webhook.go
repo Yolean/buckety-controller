@@ -1,9 +1,10 @@
 // Package webhook implements the single validating admission
 // webhook for Buckety + BucketyAccess. SPEC §Non-goals says no
 // cross-resource invariants; this webhook focuses on per-resource
-// parameter validation and naming-template resolution. It reads a
-// BucketyAccess's Buckety from the manager's cache, to find the
-// driver that validates the access.
+// parameter validation and naming-template resolution. It reads two
+// other objects, from the manager's cache: a BucketyAccess's
+// Buckety, to find the driver that validates the access, and a
+// Buckety's Namespace, for the name prefixes it may use.
 //
 // CRD-level CEL handles immutability of spec.backend / spec.name /
 // bucketyRef / credentialsSecretName, so the webhook does not
@@ -23,6 +24,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,8 +38,10 @@ import (
 // /validate. It dispatches by request Kind.
 type Validator struct {
 	Config *config.Loaded
-	// Reader reads Bucketies: the manager's cached client. nil
-	// skips the checks that need it (tests).
+	// Reader reads Bucketies and Namespaces: the manager's cached
+	// client. Namespaces are read only for backends with
+	// allowedNamePrefixes. nil skips the checks that need it
+	// (tests).
 	Reader client.Reader
 }
 
@@ -108,6 +112,15 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 		}
 		if err := backend.Driver.ValidateResourceName(resolved); err != nil {
 			return admission.Denied(fmt.Sprintf("spec.name: resolves to %q: %v", resolved, err))
+		}
+		if backend.RestrictsNames() {
+			annotations, err := v.namespaceAnnotations(ctx, bky.Namespace)
+			if err != nil {
+				return admission.Errored(http.StatusInternalServerError, err)
+			}
+			if err := backend.CheckName(resolved, bky.Namespace, annotations); err != nil {
+				return admission.Denied(fmt.Sprintf("spec.name: resolves to %v", err))
+			}
 		}
 	}
 
@@ -257,4 +270,16 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 		return admission.Denied(err.Error())
 	}
 	return admission.Allowed("")
+}
+
+// namespaceAnnotations returns the annotations of Namespace name.
+func (v *Validator) namespaceAnnotations(ctx context.Context, name string) (map[string]string, error) {
+	if v.Reader == nil {
+		return nil, fmt.Errorf("no reader to look up Namespace %q's allowed name prefixes", name)
+	}
+	var ns corev1.Namespace
+	if err := v.Reader.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
+		return nil, fmt.Errorf("read Namespace %q for its allowed name prefixes: %w", name, err)
+	}
+	return ns.Annotations, nil
 }

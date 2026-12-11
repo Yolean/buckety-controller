@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -20,7 +21,7 @@ import (
 )
 
 // scopedValidator validates against a kadm backend with per-access
-// credentials, reading objs.
+// credentials and allowedNamePrefixes, reading objs.
 func scopedValidator(t *testing.T, objs ...client.Object) *Validator {
 	t.Helper()
 	f, _ := registry.Lookup("kadm")
@@ -37,7 +38,7 @@ func scopedValidator(t *testing.T, objs ...client.Object) *Validator {
 	}
 	return &Validator{
 		Config: &config.Loaded{Backends: map[string]config.Backend{
-			"stream": {Name: "stream", Driver: d},
+			"stream": {Name: "stream", Driver: d, AllowedNamePrefixes: []string{"site-${namespace}."}},
 		}},
 		Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(),
 	}
@@ -58,6 +59,14 @@ func review(t *testing.T, v *Validator, kind string, op admissionv1.Operation, o
 	return v.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Kind: metav1.GroupVersionKind{Kind: kind}, Operation: op, Object: raw(obj), OldObject: raw(old),
 	}})
+}
+
+func namespace(name string, prefixes string) *corev1.Namespace {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if prefixes != "" {
+		ns.Annotations = map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: prefixes}
+	}
+	return ns
 }
 
 func topic(ns, name, specName string) *bucketyv1.Buckety {
@@ -93,6 +102,28 @@ func wantAllowed(t *testing.T, res admission.Response) {
 	}
 }
 
+func TestBucketyNamePrefixes(t *testing.T) {
+	v := scopedValidator(t, namespace("site-a", ""), namespace("keycloak-v3", "keycloak-v3-events."))
+	wantAllowed(t, review(t, v, "Buckety", admissionv1.Create, topic("site-a", "ops", "site-${namespace}.operations.001"), nil))
+	wantDenied(t, review(t, v, "Buckety", admissionv1.Create, topic("site-a", "ops", "site-b.operations.001"), nil),
+		`"site-b.operations.001" does not start with a prefix namespace "site-a" may use`)
+	// The default spec.name, metadata.name, is outside the prefix.
+	wantDenied(t, review(t, v, "Buckety", admissionv1.Create, topic("site-a", "ops", ""), nil), "does not start")
+	wantAllowed(t, review(t, v, "Buckety", admissionv1.Create, topic("keycloak-v3", "events", "keycloak-v3-events.001"), nil))
+	wantDenied(t, review(t, v, "Buckety", admissionv1.Create, topic("missing", "x", "site-missing.x"), nil), "")
+
+	// A stamped Buckety is not re-checked at admission (the
+	// reconciler does), and one being deleted is never checked.
+	stamped := topic("site-a", "ops", "elsewhere.001")
+	stamped.Status.BackendResourceName = "elsewhere.001"
+	wantAllowed(t, review(t, v, "Buckety", admissionv1.Update, stamped, stamped))
+	deleting := topic("site-a", "ops", "elsewhere.001")
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{bucketyv1.FinalizerCleanup}
+	wantAllowed(t, review(t, v, "Buckety", admissionv1.Update, deleting, deleting))
+}
+
 func TestAccessValidatedByItsDriver(t *testing.T) {
 	bky := topic("site-a", "ops", "site-a.operations.001")
 	v := scopedValidator(t, bky)
@@ -122,7 +153,7 @@ func TestAccessValidatedByItsDriver(t *testing.T) {
 }
 
 func TestDefaultAccessValidated(t *testing.T) {
-	v := scopedValidator(t)
+	v := scopedValidator(t, namespace("site-a", ""))
 	b := topic("site-a", "ops", "site-${namespace}.operations.001")
 	b.Spec.DefaultAccess = &bucketyv1.DefaultAccess{CredentialsSecretName: "ops-topic"}
 	wantDenied(t, review(t, v, "Buckety", admissionv1.Create, b, nil), "spec.defaultAccess: parameters.consumerGroupPrefix is required for role ReadWrite")

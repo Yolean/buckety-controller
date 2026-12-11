@@ -36,6 +36,13 @@ const (
 	// the label on their next reconcile (periodic requeue at the
 	// latest), which also re-admits them to the cache.
 	LabelOwnedSecret = "buckety.yolean.se/owned"
+
+	// AnnotationAllowedNamePrefixes, on a Namespace, lists more
+	// prefixes (comma-separated) that the namespace's Bucketies may
+	// resolve their names to, on backends that set
+	// allowedNamePrefixes in buckety-controller.yaml. It belongs on
+	// the Namespace because a namespaced role cannot edit that.
+	AnnotationAllowedNamePrefixes = "buckety.yolean.se/allowed-name-prefixes"
 )
 
 // RetentionPolicy controls what happens to the backend resource
