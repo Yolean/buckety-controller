@@ -226,11 +226,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
 	}
 
-	// Parameter validation, also done at admission when the webhook
-	// runs; admission additionally cannot resolve the driver when
-	// the Buckety does not exist yet, so this is the authoritative
-	// check for BucketyAccess parameters.
-	if err := backend.Driver.ValidateAccessParameters(access.Spec.Parameters); err != nil {
+	// Access validation, also done at admission when the webhook
+	// runs and the Buckety exists; admission cannot resolve the
+	// driver when the Buckety does not exist yet, so this is the
+	// authoritative check for BucketyAccess parameters.
+	if err := registry.ValidateAccess(backend.Driver, registry.AccessRequest{
+		Namespace:  access.Namespace,
+		Name:       access.Name,
+		Role:       string(access.Spec.Role),
+		Parameters: access.Spec.Parameters,
+	}); err != nil {
 		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "InvalidParameters", err.Error(), corev1.EventTypeWarning)
 		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
 	}

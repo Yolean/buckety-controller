@@ -16,6 +16,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -124,6 +125,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Drivers that read Secrets the controller does not own (the kadm
+	// broker CA) read them uncached: the Secret cache holds only
+	// minted Secrets.
+	secrets := secretReader(mgr.GetAPIReader())
+	for _, b := range loaded.Backends {
+		registry.UseSecretReader(b.Driver, secrets)
+	}
+
 	if err := (&bucketyctrl.Reconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
@@ -156,7 +165,7 @@ func main() {
 		os.Exit(1)
 	}
 	if enableWebhook {
-		(&bkhook.Validator{Config: loaded}).Register(mgr)
+		(&bkhook.Validator{Config: loaded, Reader: mgr.GetClient()}).Register(mgr)
 		// Ready only once the webhook listener answers. The
 		// ValidatingWebhookConfiguration has failurePolicy Fail, so
 		// a Pod that is Ready - and therefore in the Service's
@@ -243,6 +252,17 @@ func managerOptions(scheme *runtime.Scheme, metricsAddr, healthAddr string, lead
 				})},
 			},
 		},
+	}
+}
+
+// secretReader reads a Secret's data through r.
+func secretReader(r client.Reader) registry.SecretReader {
+	return func(ctx context.Context, namespace, name string) (map[string][]byte, error) {
+		var s corev1.Secret
+		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &s); err != nil {
+			return nil, err
+		}
+		return s.Data, nil
 	}
 }
 

@@ -14,6 +14,8 @@
 //	buckety-s3.schema.json            full s3 driver parameters
 //	buckety-kadm.schema.json          kadm driver parameters (no family)
 //	buckety-mysql.schema.json         mysql driver parameters (no family)
+//	bucketyaccess.schema.json         any driver, parameters unconstrained
+//	bucketyaccess-kadm.schema.json    kadm driver access parameters
 //
 // Run via `go run ./scripts/gen-cr-schemas` from the repo root; CI
 // asserts the output is committed (git diff --exit-code -- schema/).
@@ -53,7 +55,7 @@ func main() {
 			"Standalone editor schema for a Buckety whose backend resolves to the gcs driver. GENERALIZE to buckety-blobstore to keep the resource portable across bucket backends, or to buckety for no parameter constraints."},
 		{"s3", "pkg/drivers/s3/schema/v0.1/parameters.schema.json",
 			"Standalone editor schema for a Buckety whose backend resolves to the s3 driver. GENERALIZE to buckety-blobstore to keep the resource portable across bucket backends, or to buckety for no parameter constraints."},
-		{"kadm", "pkg/drivers/kadm/schema/v0.1/parameters.schema.json",
+		{"kadm", "pkg/drivers/kadm/schema/v0.2/parameters.schema.json",
 			"Standalone editor schema for a Buckety whose backend resolves to the kadm driver. kadm is deliberately not in a driver family (families are per service kind); GENERALIZE to buckety for no parameter constraints."},
 		{"mysql", "pkg/drivers/mysql/schema/v0.1/parameters.schema.json",
 			"Standalone editor schema for a Buckety whose backend resolves to the mysql driver (a MariaDB/MySQL database). mysql is not in a driver family; GENERALIZE to buckety for no parameter constraints. spec.name must resolve to a name starting with the backend's namePrefix, e.g. b_${namespace}_${name}; admission enforces it."},
@@ -78,8 +80,16 @@ func main() {
 	}
 	write("schema/bucketyaccess.schema.json",
 		wrap("bucketyaccess", "BucketyAccess",
-			"Standalone editor schema for a BucketyAccess. Driver-specific spec.parameters validation happens at admission; this schema leaves it unconstrained.",
+			"Standalone editor schema for a BucketyAccess. Driver-specific spec.parameters validation happens at admission; this schema leaves it unconstrained. SPECIALIZE by switching the $schema URL suffix: bucketyaccess-kadm.",
 			"BucketyAccess", deepCopy(accessSpec), deepCopy(accessStatus)))
+	kadmAccess := deepCopy(accessSpec)
+	params := loadJSON("pkg/drivers/kadm/schema/v0.2/access-parameters.schema.json")
+	delete(params, "$schema")
+	kadmAccess["properties"].(doc)["parameters"] = params
+	write("schema/bucketyaccess-kadm.schema.json",
+		wrap("bucketyaccess-kadm", "BucketyAccess (kadm)",
+			"Standalone editor schema for a BucketyAccess whose Buckety's backend resolves to the kadm driver. Admission also checks that consumerGroupPrefix starts with the access's namespace and a dot, and requires one for Reader and ReadWrite on a backend with per-access credentials. GENERALIZE to bucketyaccess for no parameter constraints.",
+			"BucketyAccess", kadmAccess, deepCopy(accessStatus)))
 }
 
 // crdSchema extracts the served version's spec and status schemas

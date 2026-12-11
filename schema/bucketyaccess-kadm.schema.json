@@ -1,0 +1,161 @@
+{
+  "$id": "https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-kadm.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Standalone editor schema for a BucketyAccess whose Buckety's backend resolves to the kadm driver. Admission also checks that consumerGroupPrefix starts with the access's namespace and a dot, and requires one for Reader and ReadWrite on a backend with per-access credentials. GENERALIZE to bucketyaccess for no parameter constraints.",
+  "properties": {
+    "apiVersion": {
+      "enum": [
+        "buckety.yolean.se/v1alpha1"
+      ],
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "BucketyAccess"
+      ],
+      "type": "string"
+    },
+    "metadata": {
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "properties": {
+        "bucketyRef": {
+          "description": "Reference to a Buckety in the same namespace.\nCross-namespace references are not supported in\nv1alpha1.\n",
+          "properties": {
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "credentialsSecretName": {
+          "description": "Name of the Secret to mint in this namespace.\nImmutable.\n",
+          "minLength": 1,
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": false,
+          "description": "Schema for BucketyAccess.spec.parameters when the referenced Buckety's backend resolves to the kadm driver. Admission additionally checks what this schema cannot: consumerGroupPrefix starts with the access's namespace and a dot, Writer takes none, and Reader and ReadWrite need one on a backend with securityProtocol.",
+          "properties": {
+            "consumerGroupPrefix": {
+              "description": "Prefix of the consumer group ids the access may use: READ on groups with this prefix (PREFIXED ACL). Must start with the access's namespace and a dot, e.g. tenant1.orders-reporting.",
+              "maxLength": 249,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?\\.[a-zA-Z0-9._-]*$",
+              "type": "string"
+            }
+          },
+          "title": "kadm driver BucketyAccess parameters",
+          "type": "object"
+        },
+        "role": {
+          "default": "ReadWrite",
+          "description": "In v1alpha1 all roles receive identical credentials\n(no per-consumer scoping). Drivers surface a\nScopingNotImplemented condition rather than silently\ntreating Reader as ReadWrite.\n",
+          "enum": [
+            "Reader",
+            "Writer",
+            "ReadWrite"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "bucketyRef",
+        "credentialsSecretName"
+      ],
+      "type": "object"
+    },
+    "status": {
+      "properties": {
+        "conditions": {
+          "items": {
+            "properties": {
+              "lastTransitionTime": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "observedGeneration": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "True",
+                  "False",
+                  "Unknown"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "status",
+              "lastTransitionTime",
+              "reason",
+              "message"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "observedGeneration": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "principal": {
+          "description": "Backend-side identity granted access. In v1alpha1\nwith no per-consumer scoping this is typically\nthe backend's root principal.\n",
+          "type": "string"
+        },
+        "principalRevocable": {
+          "description": "Whether principal names a credential the driver\nminted for this access and must revoke\nbackend-side (a gcs SA key). Deletion with the\nbackend missing from config blocks only for\nrevocable principals.\n",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "BucketyAccess (kadm)",
+  "type": "object"
+}

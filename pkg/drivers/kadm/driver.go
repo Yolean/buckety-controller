@@ -1,10 +1,15 @@
 // Package kadm is the Kafka-protocol driver.
 //
 // Backing services in scope: Apache Kafka, Redpanda, Confluent
-// (anything that speaks the Kafka admin protocol). v1alpha1 has
-// no SASL/SCRAM; the controller treats all BucketyAccess as
-// receiving identical credentials and surfaces
-// ScopingNotImplemented.
+// (anything that speaks the Kafka admin protocol). A backend without
+// securityProtocol gives every BucketyAccess the same connection
+// details and no credential (the v0.1 behaviour; the controller
+// surfaces ScopingNotImplemented for non-ReadWrite roles). With
+// securityProtocol, each access gets its own SCRAM-SHA-512
+// credential and ACLs by role (access.go); that needs a broker with
+// a SASL listener and an authorizer, Apache Kafka's
+// StandardAuthorizer for instance. The controller's own connection
+// can use SCRAM and TLS (connection.go).
 package kadm
 
 import (
@@ -17,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
 	"github.com/go-logr/logr"
@@ -32,10 +38,10 @@ const DriverName = "kadm"
 
 // version is the driver SemVer. Injected at build time via
 //
-//	-ldflags '-X github.com/Yolean/buckety-controller/pkg/drivers/kadm.version=0.1.0'
+//	-ldflags '-X github.com/Yolean/buckety-controller/pkg/drivers/kadm.version=0.2.0'
 //
 // per SPEC §Driver versioning. Default keeps tests building.
-var version = "0.1.0"
+var version = "0.2.0"
 
 func init() {
 	registry.Register(DriverName, version, factory)
@@ -46,23 +52,14 @@ func factory(raw json.RawMessage) (registry.Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts := []kgo.Opt{
-		kgo.SeedBrokers(cfg.SeedBrokers...),
-	}
-	if cfg.ClientID != "" {
-		opts = append(opts, kgo.ClientID(cfg.ClientID))
-	}
-	kc, err := kgo.NewClient(opts...)
+	d := &Driver{cfg: cfg}
+	kc, err := kgo.NewClient(d.clientOpts()...)
 	if err != nil {
 		return nil, fmt.Errorf("kadm: build kgo client: %w", err)
 	}
 	ac := kadm.NewClient(kc)
-	return &Driver{
-		cfg:     cfg,
-		kclient: kc,
-		aclient: ac,
-		mutator: ac,
-	}, nil
+	d.kclient, d.aclient, d.mutator = kc, ac, ac
+	return d, nil
 }
 
 // Driver implements registry.Driver for Kafka-protocol topics.
@@ -88,6 +85,14 @@ type Driver struct {
 	// effective tracks the effective config series exported per
 	// Buckety (effective.go).
 	effective effectiveExport
+
+	// caCache holds the CA read from caSecret (connection.go).
+	caCache caCache
+	// credentials remembers the SCRAM passwords this process applied
+	// (access.go).
+	credentials appliedCredentials
+	// now is the clock for caCache; nil means time.Now.
+	now func() time.Time
 }
 
 // acceptedConfig is a config value the broker acknowledged.
@@ -106,10 +111,10 @@ type topicMutator interface {
 func (d *Driver) Name() string    { return DriverName }
 func (d *Driver) Version() string { return version }
 
-// Bootstrap returns the resolved seedBrokers value to embed in
-// minted Secrets. Comma-joined.
+// Bootstrap returns the address written to access Secrets:
+// clientBootstrap, or seedBrokers comma-joined.
 func (d *Driver) Bootstrap() string {
-	return strings.Join(d.cfg.SeedBrokers, ",")
+	return d.cfg.bootstrap()
 }
 
 // EnsureBuckety create-or-updates the topic to match req.
@@ -185,28 +190,9 @@ func (d *Driver) DeleteBuckety(ctx context.Context, req registry.DeleteRequest) 
 	return nil
 }
 
-// GrantAccess returns the kadm Secret payload for a BucketyAccess.
-// v1alpha1: identical credentials for all roles (no SASL/SCRAM).
-// Scoped=false signals to the reconciler to surface
-// ScopingNotImplemented for non-ReadWrite roles.
-func (d *Driver) GrantAccess(_ context.Context, req registry.GrantRequest) (registry.GrantResult, error) {
-	return registry.GrantResult{
-		SecretData: map[string][]byte{
-			"bootstrap": []byte(d.Bootstrap()),
-			"topic":     []byte(req.BucketyName),
-		},
-		Principal: "kadm-root",
-		Scoped:    false,
-	}, nil
-}
-
-// RevokeAccess is a no-op in v1alpha1 (nothing to remove since
-// there is no per-access principal).
-func (d *Driver) RevokeAccess(_ context.Context, _ string) error { return nil }
-
 // ValidateParameters enforces the kadm parameters schema at the
 // admission layer. The pattern is intentionally aligned with
-// pkg/drivers/kadm/schema/v0.1/parameters.schema.json: a future
+// pkg/drivers/kadm/schema/v0.2/parameters.schema.json: a future
 // JSON-Schema validator can replace this method and the contract
 // stays the same.
 func (d *Driver) ValidateParameters(params map[string]string) error {
@@ -223,7 +209,7 @@ func (d *Driver) ValidateParameters(params map[string]string) error {
 		case strings.HasPrefix(k, "config."):
 			// Kafka topic-config keys; broker validates content.
 		default:
-			return fmt.Errorf("unknown parameter %q (kadm v0.1 accepts: partitions, replicationFactor, config.*)", k)
+			return fmt.Errorf("unknown parameter %q (kadm v0.2 accepts: partitions, replicationFactor, config.*)", k)
 		}
 	}
 	return nil
@@ -270,20 +256,6 @@ func (d *Driver) ValidateResourceName(name string) error {
 		return fmt.Errorf("topic name %q contains characters outside [a-zA-Z0-9._-]", name)
 	}
 	return nil
-}
-
-// ValidateAccessParameters: v1alpha1 kadm accepts no
-// access-level parameters.
-func (d *Driver) ValidateAccessParameters(params map[string]string) error {
-	if len(params) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		keys = append(keys, k)
-	}
-	return fmt.Errorf("kadm v0.1 accepts no BucketyAccess parameters; got: %s",
-		strings.Join(keys, ", "))
 }
 
 // ---- internals ----
