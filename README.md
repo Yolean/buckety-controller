@@ -60,13 +60,15 @@ v1alpha1. Four drivers shipped:
 
 | Driver | Backing services | Notes |
 | --- | --- | --- |
-| `kadm` | Kafka-protocol brokers (Redpanda, Apache Kafka, Confluent) | Topic create/alter/delete. v1alpha1: no per-consumer SASL/SCRAM scoping. |
+| `kadm` | Kafka-protocol brokers (Redpanda, Apache Kafka, Confluent) | Topic create/alter/delete. Driver 0.2 adds opt-in per-access credentials (`securityProtocol`): a SCRAM-SHA-512 user per access with ACLs by role, and `allowedNamePrefixes` to confine topic names per namespace; see [`docs/kadm.md`](./docs/kadm.md). |
 | `s3` | S3-compatible (VersityGW, MinIO, AWS S3, Cloudflare R2, Hetzner, GCS interop) | Bucket create/delete. v1alpha1: all consumers receive the backend's root keys. |
 | `gcs` | Google Cloud Storage via the native JSON API | Bucket create/update/delete with location, uniform bucket-level access, versioning and lifecycle parameters. Access Secrets carry a static HMAC pair (S3-protocol data path); all consumers receive the same pair. Driver 0.2 adds opt-in per-bucket service accounts (`parameters.serviceAccount`): a bucket-scoped GCP SA whose key JSON lands in each access Secret for OAuth2 bearer-token auth (`examples/gcs/service-account/`). |
 | `mysql` | MariaDB 10.11+ and MySQL 8 | Database create/drop with `characterSet` and `collation` parameters. Each access gets its own user, with grants for its role on that one database (`Reader`: `SELECT`; `ReadWrite`: data and schema changes). Every name is confined to the backend's `namePrefix`; see [`docs/mysql.md`](./docs/mysql.md) for the account it needs and why. |
 
 e2e coverage in CI runs against Redpanda (`kadm`), VersityGW +
-MinIO (`s3`), fake-gcs-server (`gcs`) and MariaDB (`mysql`). The other listed S3
+MinIO (`s3`), fake-gcs-server (`gcs`) and MariaDB (`mysql`);
+driver integration tests against Apache Kafka 4.4 (`kadm`
+per-access credentials) and MariaDB and MySQL (`mysql`). The other listed S3
 backends share the same client library and the same e2e shape; if
 you hit a compatibility issue with one of them, please file an
 issue. For `gcs`, behaviours the emulator cannot exercise (HMAC
@@ -373,19 +375,22 @@ explicit `BucketyAccess` in a second apply, if zero-gap matters.
 See [`SPEC.md`](./SPEC.md#implicit-access-defaultaccess) for the
 full lifecycle.
 
-> **`role` is advisory in v1alpha1, except for `mysql`.**
+> **`role` is advisory in v1alpha1, except for `mysql` and for
+> `kadm` with `securityProtocol`.**
 > `BucketyAccess.spec.role` accepts `Reader`, `Writer`, or
-> `ReadWrite`, but the v1alpha1 kadm, s3 and gcs drivers do not yet
-> scope credentials per role.
+> `ReadWrite`, but the s3 and gcs drivers, and kadm without
+> `securityProtocol`, do not scope credentials per role.
 > Every Secret minted for the same `Buckety` carries identical
 > root credentials regardless of `role`. The controller surfaces
 > a `ScopingNotImplemented=True` condition on each affected
 > `BucketyAccess` (visible via `kubectl describe bucketyaccess`)
-> so the gap is honest, not silent. Scoped credentials
-> (SASL/SCRAM, IAM users) are v1alpha2 work. Until then, treat
-> `role` as documentation of intent, not enforcement. The `mysql`
-> driver does enforce it: each access is its own database user with
-> grants for its role, and `Writer` is refused.
+> so the gap is honest, not silent. Scoped S3 credentials (IAM
+> users) are v1alpha2 work. Until then, treat `role` as
+> documentation of intent, not enforcement. The `mysql` driver
+> does enforce it: each access is its own database user with
+> grants for its role, and `Writer` is refused. So does `kadm` with
+> `securityProtocol`: each access is its own SCRAM user with ACLs
+> for its role ([`docs/kadm.md`](./docs/kadm.md)).
 
 S3 is the same shape; see [`examples/s3/`](./examples/s3).
 
@@ -449,6 +454,13 @@ Standard conditions you'll see on resources:
   reconcile-loop check is what you see in webhook-disabled
   deployments, or when a `BucketyAccess` was authored before its
   `Buckety` existed.
+- **`NameNotAllowed=True`** (Buckety) and **`Ready=False` reason
+  `NameNotAllowed`** (BucketyAccess): the resolved name is outside
+  the backend's `allowedNamePrefixes` and the Namespace's
+  `buckety.yolean.se/allowed-name-prefixes` annotation, typically
+  because the annotation was withdrawn. The backend resource is
+  kept but not reconciled, and the accesses are revoked; restoring
+  the annotation resumes both.
 - **`Ready=False` reason `SecretConflict`** — the
   `credentialsSecretName` names a Secret this `BucketyAccess`
   does not own. The controller refuses to overwrite it (adopting
@@ -641,7 +653,8 @@ Auto-migration is not in v1alpha1.
 The full list is in [`SPEC.md`](./SPEC.md). Highlights:
 
 - No per-consumer credential scoping, except in the `mysql`
-  driver. SASL/SCRAM and IAM-user minting are v1alpha2 work.
+  driver and in `kadm` with `securityProtocol`. IAM-user minting
+  is v1alpha2 work.
 - No cross-namespace `bucketyRef`.
 - No hot-reload of `buckety-controller.yaml`.
 

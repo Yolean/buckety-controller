@@ -70,7 +70,7 @@ classes — they pick the named thing their cluster offers.
 
 | Driver name | Backing services | Library | e2e |
 | --- | --- | --- | --- |
-| `kadm` | Kafka-protocol topics (Redpanda, Apache Kafka, Confluent) | `github.com/twmb/franz-go/pkg/kadm` | Redpanda |
+| `kadm` | Kafka-protocol topics (Redpanda, Apache Kafka, Confluent); opt-in SCRAM user and ACLs per access | `github.com/twmb/franz-go/pkg/kadm` | Redpanda; Apache Kafka 4.4 for per-access credentials |
 | `s3` | S3 API (VersityGW, MinIO, AWS S3, R2, Hetzner, GCS interop) | `github.com/aws/aws-sdk-go-v2/service/s3` | VersityGW + MinIO |
 | `gcs` | Google Cloud Storage, provisioned via the native JSON API | `cloud.google.com/go/storage` | fake-gcs-server |
 | `mysql` | MariaDB and MySQL databases, one user per access | `github.com/go-sql-driver/mysql` | MariaDB |
@@ -342,6 +342,20 @@ Rules:
   applies after substitution. A template that resolves to an
   invalid backend name is rejected at admission.
 
+**Allowed name prefixes.** A backend may list
+`allowedNamePrefixes`, templates resolved with `${namespace}` and
+`${backend.X}` only (e.g. `${namespace}.`). A Buckety on it must
+resolve to a name starting with one of them, or with a prefix in
+its Namespace's annotation `buckety.yolean.se/allowed-name-prefixes`
+(comma-separated). Admission rejects other names; the reconciler
+re-checks every pass, since the annotation can be withdrawn, and
+then sets `NameNotAllowed=True` and `Ready=False`, keeps the
+backend resource (also under `retentionPolicy: Delete`) without
+reconciling it, and revokes its accesses' principals while keeping
+their Secrets. An empty list allows only annotated prefixes;
+without the key names are unrestricted. Namespaces are read and
+watched only when some backend sets the key.
+
 Each backend carries its own `defaults` map because a single
 cluster can sit in front of backing services in different zones
 (a Cloudflare R2 backend in `eu` alongside an in-cluster Kafka),
@@ -409,8 +423,9 @@ Schema URLs include the driver SemVer so consumers can pin
 against a specific version:
 
 ```text
-pkg/drivers/kadm/schema/v0.1/config.schema.json
-pkg/drivers/kadm/schema/v0.1/parameters.schema.json
+pkg/drivers/kadm/schema/v0.2/config.schema.json
+pkg/drivers/kadm/schema/v0.2/parameters.schema.json
+pkg/drivers/kadm/schema/v0.2/access-parameters.schema.json
 ```
 
 Major bumps rotate the URL path (`v0.1/` → `v1.0/`); minor and
@@ -647,13 +662,16 @@ call, guided by the chosen operator SDK.
   (see *`Delete` is recursive*), idempotent on NotFound; called
   only when `retentionPolicy == Delete`.
 - `GrantAccess` — mints credentials, applies backend-side
-  permissions (no-op in v1alpha1 for kadm and s3; mysql creates
-  a user per access with the role's grants), returns the Secret
+  permissions (no-op for s3, and for kadm without
+  `securityProtocol`; mysql creates a user per access with the
+  role's grants, kadm with `securityProtocol` a SCRAM user with
+  ACLs by role), returns the Secret
   payload as a flat `map[string][]byte`. Idempotent for the same
   `(Buckety, BucketyAccess)` pair, which the request identifies
   by the access's namespace and name.
-- `RevokeAccess` — removes the backend-side principal (no-op in
-  v1alpha1 for kadm and s3), idempotent on NotFound.
+- `RevokeAccess` — removes the backend-side principal (no-op for
+  s3, and for kadm without `securityProtocol`), idempotent on
+  NotFound.
 - `ValidateParameters` — used by the admission webhook and, with
   the webhook disabled, by the reconciler; returns an error
   naming the offending key.
@@ -765,8 +783,25 @@ data:
   topic:     <base64>    # tenant1.orders.v003  (resource-type key)
 ```
 
-v1alpha2 SCRAM mode will additively introduce `username`,
-`password`, `mechanism`, `securityProtocol`.
+A backend with `securityProtocol` (kadm 0.2) gives each access a
+SCRAM-SHA-512 user of its own, `<namespace>.<accessName>`, with
+ACLs by role, and adds keys:
+
+```yaml
+  username:         <base64>    # tenant1.orders-reader (this access's own user)
+  password:         <base64>
+  mechanism:        <base64>    # SCRAM-SHA-512
+  securityProtocol: <base64>    # SASL_SSL or SASL_PLAINTEXT
+  ca.crt:           <base64>    # PEM CA, with SASL_SSL and a caSecret only
+```
+
+`bootstrap` is then the backend's `clientBootstrap` when set.
+`GrantResult.Scoped` is true, `status.principal` is
+`User:<namespace>.<accessName>`, and `RevokeAccess` deletes the
+user's ACLs and credential under every retention policy. The
+password is kept across grants as for mysql. Reader and ReadWrite
+accesses need the access parameter `consumerGroupPrefix`, which
+starts with `<namespace>.`. See [`docs/kadm.md`](./docs/kadm.md).
 
 ### `s3` driver
 
@@ -1245,8 +1280,9 @@ and the corresponding GHA secret.
 
 ## Non-goals in v1alpha1
 
-- Per-consumer credential scoping (SASL/SCRAM for kafka, IAM
-  users for S3). All `BucketyAccess` instances for the same
+- Per-consumer credential scoping (IAM users for S3; SASL/SCRAM
+  for kafka is opt-in since kadm 0.2, see Secret output > kadm
+  driver). All `BucketyAccess` instances for the same
   `Buckety` receive identical credentials. Partial exception
   since gcs driver 0.2: opt-in per-BUCKET service accounts give
   each access its own key for a bucket-scoped identity (see
@@ -1294,7 +1330,9 @@ contract above:
    `Delete` (short form). No verbose alternative.
 5. **Status conditions catalog.** Minimum required: `Ready`,
    `Reconciling`, `BackendUnavailable`, `DriverVersionIncompatible`,
-   `ParameterDrift`, `BlockedByAccesses`, `ScopingNotImplemented`.
+   `ParameterDrift`, `BlockedByAccesses`, `ScopingNotImplemented`,
+   and `NameNotAllowed` (a Buckety whose resolved name is outside
+   its backend's `allowedNamePrefixes`; see Naming templates).
    Maintainer can add more. Implemented `Ready=False` reasons
    beyond the failure ones: `Provisioning` (the backend needs a
    moment, e.g. IAM propagation of a fresh service account;
