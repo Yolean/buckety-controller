@@ -216,11 +216,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// before the Ready wait, since such a Buckety is not Ready.
 	if bky.Status.BackendResourceName != "" {
 		if backend, ok := r.Config.Lookup(bky.Status.Backend); ok && backend.RestrictsNames() {
-			var ns corev1.Namespace
-			if err := r.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns); err != nil {
-				return ctrl.Result{}, err
+			// Revocation is confirmed by a live read: the cache may not
+			// have the annotation that allows the name yet.
+			var notAllowed error
+			for _, rd := range []client.Reader{r.Client, r.Live} {
+				if rd == nil {
+					break
+				}
+				var ns corev1.Namespace
+				if err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns); err != nil {
+					return ctrl.Result{}, err
+				}
+				if notAllowed = backend.CheckName(bky.Status.BackendResourceName, access.Namespace, ns.Annotations); notAllowed == nil {
+					break
+				}
 			}
-			if notAllowed := backend.CheckName(bky.Status.BackendResourceName, access.Namespace, ns.Annotations); notAllowed != nil {
+			if notAllowed != nil {
 				return r.revokeNotAllowed(ctx, &access, baseAccess, backend, notAllowed)
 			}
 		}

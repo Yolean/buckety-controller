@@ -151,10 +151,10 @@ func (c *Config) validate() error {
 		// would hand every credential to whoever sees the traffic.
 		return fmt.Errorf("securityProtocol %s needs an encrypted admin connection, since minted credentials travel on it: set admin.securityProtocol to %s", protocolSASLSSL, protocolSASLSSL)
 	}
-	if c.SecurityProtocol != "" && userRE.MatchString(c.Admin.Username) {
-		// Such a name is also <namespace>.<accessName> of some
-		// BucketyAccess, which would mint over the controller's own
-		// credential.
+	if c.SecurityProtocol != "" && strings.Contains(c.Admin.Username, ".") {
+		// Per-access users are <namespace>.<accessName>: a dotted
+		// name could be some BucketyAccess's, which would mint over
+		// the controller's own credential.
 		return fmt.Errorf("admin.username %q has the form <namespace>.<accessName> of per-access users; pick a name without a dot", c.Admin.Username)
 	}
 	if s := c.CASecret; s != nil {

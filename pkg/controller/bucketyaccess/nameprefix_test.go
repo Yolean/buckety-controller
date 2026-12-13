@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
@@ -99,4 +100,36 @@ func TestAccessRevokedWhenNameNotAllowed(t *testing.T) {
 	if rec.req == nil || got.Status.Principal != "User:t1.reader" || !meta.IsStatusConditionTrue(got.Status.Conditions, "Ready") {
 		t.Errorf("not granted again: %+v", got.Status)
 	}
+
+	// The cache loses the annotation but the API server has it (a
+	// lagging cache): no revocation.
+	ns.Annotations = nil
+	if err := cl.Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	r.Live = liveNamespace{Client: cl, ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:        "t1",
+		Annotations: map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: "shared-events."},
+	}}}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("t1", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	if got = get(); len(rec.revoked) != 1 || got.Status.Principal != "User:t1.reader" {
+		t.Errorf("revoked on a stale cache: %v %+v", rec.revoked, got.Status)
+	}
+}
+
+// liveNamespace is an API server view that has a newer Namespace
+// than the cache, and otherwise the same objects.
+type liveNamespace struct {
+	client.Client
+	ns *corev1.Namespace
+}
+
+func (l liveNamespace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if ns, ok := obj.(*corev1.Namespace); ok && key.Name == l.ns.Name {
+		l.ns.DeepCopyInto(ns)
+		return nil
+	}
+	return l.Client.Get(ctx, key, obj, opts...)
 }

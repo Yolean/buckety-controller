@@ -114,7 +114,11 @@ func (d *Driver) ca(ctx context.Context) (caBundle, error) {
 		return caBundle{}, fmt.Errorf("kadm: caSecret %s/%s: no Secret reader is wired to the driver", ref.Namespace, ref.Name)
 	}
 	b, err := readCA(ctx, c.read, ref)
-	c.fetched = now
+	if err == nil || ctx.Err() == nil {
+		// A read the caller gave up on says nothing about the Secret:
+		// the next caller reads again.
+		c.fetched = now
+	}
 	if err != nil {
 		if c.pool != nil {
 			// The CA read before stays valid: an API server blip must
@@ -123,7 +127,9 @@ func (d *Driver) ca(ctx context.Context) (caBundle, error) {
 			logr.FromContextOrDiscard(ctx).Error(err, "kadm: keeping the CA read before")
 			return caBundle{pem: c.pem, pool: c.pool}, nil
 		}
-		c.err = err
+		if ctx.Err() == nil {
+			c.err = err
+		}
 		return caBundle{}, err
 	}
 	c.pem, c.pool, c.err = b.pem, b.pool, nil

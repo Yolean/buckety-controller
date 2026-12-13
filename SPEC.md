@@ -353,7 +353,10 @@ then sets `NameNotAllowed=True` and `Ready=False`, keeps the
 backend resource (also under `retentionPolicy: Delete`) without
 reconciling it, and revokes its accesses' principals while keeping
 their Secrets. An empty list allows only annotated prefixes;
-without the key names are unrestricted. Namespaces are read and
+without the key names are unrestricted. A driver may require the
+key (kadm with `securityProtocol`, whose per-access ACLs isolate
+nothing without it): the controller then refuses to start without
+it. Namespaces are read and
 watched only when some backend sets the key.
 
 Each backend carries its own `defaults` map because a single
@@ -801,7 +804,8 @@ ACLs by role, and adds keys:
 user's ACLs and credential under every retention policy. The
 password is kept across grants as for mysql. Reader and ReadWrite
 accesses need the access parameter `consumerGroupPrefix`, which
-starts with `<namespace>.`. See [`docs/kadm.md`](./docs/kadm.md).
+starts with `<namespace>.` and grants READ on the groups it
+prefixes; for Writer it is optional. See [`docs/kadm.md`](./docs/kadm.md).
 
 ### `s3` driver
 

@@ -294,6 +294,11 @@ func Load(dir string) (*Loaded, error) {
 				}
 			}
 		}
+		if prefixes == nil {
+			if why := registry.NamePrefixesRequired(drv); why != "" {
+				return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes is required: %s; list prefixes such as ${namespace}. or set [] to allow only those in Namespace annotations", i, b.Name, why)
+			}
+		}
 		out.Backends[b.Name] = Backend{
 			Name:                b.Name,
 			Driver:              drv,

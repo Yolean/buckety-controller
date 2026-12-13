@@ -25,10 +25,13 @@ import (
 // holds ALLOW ACLs by role and nothing else:
 //
 //	Reader     topic READ, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ
-//	Writer     topic WRITE, DESCRIBE, DESCRIBE_CONFIGS
+//	Writer     topic WRITE, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ, if set
 //	ReadWrite  topic READ, WRITE, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ
 //
-// The topic ACLs are literal on the Buckety's topic. A namespace
+// The topic ACLs are literal on the Buckety's topic. A Writer's
+// group grant is optional: producers that coordinate through group
+// membership (leader election, work assignment) need it, and without
+// topic READ it cannot consume or commit offsets for the topic. A namespace
 // name is a DNS label, without dots, so the first dot of a username
 // separates the namespace and no two namespaces can name the same
 // user.
@@ -66,6 +69,17 @@ var (
 
 // scoped reports whether accesses get their own credentials.
 func (d *Driver) scoped() bool { return d.cfg != nil && d.cfg.SecurityProtocol != "" }
+
+// NamePrefixesRequired (registry.NamePrefixesRequired): per-access
+// ACLs are scoped to a topic name, and spec.name is a template, so
+// without allowedNamePrefixes one namespace could name, and with
+// adoption claim, another's topic and grant itself access to it.
+func (d *Driver) NamePrefixesRequired() string {
+	if !d.scoped() {
+		return ""
+	}
+	return "kadm with securityProtocol isolates namespaces only when each is confined to its own topic names"
+}
 
 // GrantAccess returns the Secret payload for a BucketyAccess.
 //
@@ -131,6 +145,15 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 		return registry.GrantResult{}, err
 	}
 	if err := d.alignACLs(ctx, principal, want); err != nil {
+		if minted {
+			// The password exists only in this process: no Secret
+			// will carry it, and an access deleted before its first
+			// successful grant has no principal in status to revoke.
+			// The next pass mints again.
+			if derr := d.deleteCredential(ctx, user); derr != nil {
+				logr.FromContextOrDiscard(ctx).Error(derr, "kadm: delete the credential minted for a failed grant", "user", user)
+			}
+		}
 		return registry.GrantResult{}, err
 	}
 
@@ -170,6 +193,15 @@ func (d *Driver) RevokeAccess(ctx context.Context, principal string) error {
 	if err := d.alignACLs(ctx, principal, nil); err != nil {
 		return err
 	}
+	if err := d.deleteCredential(ctx, user); err != nil {
+		return err
+	}
+	logr.FromContextOrDiscard(ctx).Info("kadm: credential and ACLs revoked", "principal", principal)
+	return nil
+}
+
+// deleteCredential deletes user's SCRAM-SHA-512 credential, if any.
+func (d *Driver) deleteCredential(ctx context.Context, user string) error {
 	resp, err := d.aclient.AlterUserSCRAMs(ctx, []kadm.DeleteSCRAM{{User: user, Mechanism: kadm.ScramSha512}}, nil)
 	if err != nil {
 		return fmt.Errorf("kadm: delete SCRAM credential of %q: %w", user, err)
@@ -178,7 +210,6 @@ func (d *Driver) RevokeAccess(ctx context.Context, principal string) error {
 		return fmt.Errorf("kadm: delete SCRAM credential of %q: %w", user, withMessage(r.Err, r.ErrMessage))
 	}
 	d.credentials.forget(user)
-	logr.FromContextOrDiscard(ctx).Info("kadm: credential and ACLs revoked", "principal", principal)
 	return nil
 }
 
@@ -213,7 +244,7 @@ func (d *Driver) ValidateAccessParameters(params map[string]string) error {
 // A namespace name has no dots, so "a." does not reach the groups of
 // a namespace "a-b". With per-access credentials (securityProtocol
 // set) Reader and ReadWrite need a prefix, since a consumer group
-// outside every grant is refused; Writer takes none in any mode.
+// outside every grant is refused; for Writer it is optional.
 func (d *Driver) ValidateAccess(req registry.AccessRequest) error {
 	if err := d.ValidateAccessParameters(req.Parameters); err != nil {
 		return err
@@ -230,8 +261,6 @@ func (d *Driver) ValidateAccess(req registry.AccessRequest) error {
 	}
 	example := req.Namespace + "." + req.Name
 	switch {
-	case has && role == roleWriter:
-		return fmt.Errorf("parameters.%s: role Writer consumes nothing and gets no group grant; remove the parameter or use Reader or ReadWrite", paramConsumerGroupPrefix)
 	case has && !strings.HasPrefix(prefix, req.Namespace+"."):
 		return fmt.Errorf("parameters.%s %q must start with the access's namespace and a dot, e.g. %q", paramConsumerGroupPrefix, prefix, example)
 	case !has && role != roleWriter && d.scoped():
@@ -355,23 +384,20 @@ func (a acl) String() string {
 // wantACLs is the ACL set of role on topic, sorted.
 func wantACLs(topic, role, groupPrefix string) []acl {
 	var ops []kmsg.ACLOperation
-	group := false
 	switch role {
 	case roleReader:
 		ops = []kmsg.ACLOperation{kmsg.ACLOperationRead}
-		group = true
 	case roleWriter:
 		ops = []kmsg.ACLOperation{kmsg.ACLOperationWrite}
 	default: // ReadWrite, the CRD's default
 		ops = []kmsg.ACLOperation{kmsg.ACLOperationRead, kmsg.ACLOperationWrite}
-		group = true
 	}
 	ops = append(ops, kmsg.ACLOperationDescribe, kmsg.ACLOperationDescribeConfigs)
 	var out []acl
 	for _, op := range ops {
 		out = append(out, acl{kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral, op})
 	}
-	if group && groupPrefix != "" {
+	if groupPrefix != "" {
 		out = append(out, acl{kmsg.ACLResourceTypeGroup, groupPrefix, kmsg.ACLResourcePatternTypePrefixed, kmsg.ACLOperationRead})
 	}
 	sortACLs(out)

@@ -86,7 +86,26 @@ func TestNameOutsideAllowedPrefixes(t *testing.T) {
 		t.Errorf("after the annotation was withdrawn: %+v ensures=%d", got.Status.Conditions, drv.ensures)
 	}
 
-	// Deleted under retentionPolicy=Delete: retained.
+	// Restored: the paused Buckety resumes.
+	ns.Annotations = map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: "keycloak-events."}
+	if err := cl.Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	got = reconcileAndGet("events")
+	if meta.FindStatusCondition(got.Status.Conditions, "NameNotAllowed") != nil || !meta.IsStatusConditionTrue(got.Status.Conditions, "Ready") || drv.ensures != 2 {
+		t.Errorf("after the annotation was restored: %+v ensures=%d", got.Status.Conditions, drv.ensures)
+	}
+
+	// Withdrawn again, then deleted under retentionPolicy=Delete:
+	// retained.
+	ns.Annotations = nil
+	if err := cl.Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	got = reconcileAndGet("events")
+	if !meta.IsStatusConditionTrue(got.Status.Conditions, "NameNotAllowed") {
+		t.Fatalf("withdrawn again: %+v", got.Status.Conditions)
+	}
 	if err := cl.Delete(ctx, &got); err != nil {
 		t.Fatal(err)
 	}
@@ -98,16 +117,15 @@ func TestNameOutsideAllowedPrefixes(t *testing.T) {
 		t.Errorf("finalizer kept: %+v", got.Finalizers)
 	}
 
-	// Allowed again: the condition goes.
-	fresh2 := &bucketyv1.Buckety{
-		ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: "keycloak", Finalizers: []string{bucketyv1.FinalizerCleanup}},
-		Spec:       bucketyv1.BucketySpec{Backend: "be", Name: "site-keycloak.ops"},
-	}
-	if err := cl.Create(ctx, fresh2); err != nil {
-		t.Fatal(err)
-	}
-	got = reconcileAndGet("ops")
-	if meta.FindStatusCondition(got.Status.Conditions, "NameNotAllowed") != nil || !meta.IsStatusConditionTrue(got.Status.Conditions, "Ready") {
-		t.Errorf("own prefix: %+v", got.Status.Conditions)
+	// A cache that lags the annotation: the live read confirms
+	// before pausing.
+	live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:        "keycloak",
+		Annotations: map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: "site-x."},
+	}}).Build()
+	r.Live = live
+	got = reconcileAndGet("other")
+	if meta.FindStatusCondition(got.Status.Conditions, "NameNotAllowed") != nil || got.Status.BackendResourceName != "site-x.operations" {
+		t.Errorf("allowed by the live Namespace: %+v", got.Status)
 	}
 }

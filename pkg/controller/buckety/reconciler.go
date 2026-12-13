@@ -119,16 +119,26 @@ func (r *Reconciler) namespaceToBucketies(ctx context.Context, obj client.Object
 // nameAllowed checks name, resolved for bky, against the prefixes
 // bky's namespace may use on backend (config.Backend.CheckName). The
 // first error is the reason it is not allowed; the second a failure
-// to read the Namespace.
+// to read the Namespace. The cache answers an allowed name; a denial
+// is confirmed by a live read, since an annotation applied together
+// with the Buckety may not have reached the cache yet.
 func (r *Reconciler) nameAllowed(ctx context.Context, backend config.Backend, bky *bucketyv1.Buckety, name string) (notAllowed, readErr error) {
 	if !backend.RestrictsNames() {
 		return nil, nil
 	}
-	var ns corev1.Namespace
-	if err := r.Get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns); err != nil {
-		return nil, fmt.Errorf("read Namespace %q for its allowed name prefixes: %w", bky.Namespace, err)
+	for _, rd := range []client.Reader{r.Client, r.Live} {
+		if rd == nil {
+			break
+		}
+		var ns corev1.Namespace
+		if err := rd.Get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns); err != nil {
+			return nil, fmt.Errorf("read Namespace %q for its allowed name prefixes: %w", bky.Namespace, err)
+		}
+		if notAllowed = backend.CheckName(name, bky.Namespace, ns.Annotations); notAllowed == nil {
+			return nil, nil
+		}
 	}
-	return backend.CheckName(name, bky.Namespace, ns.Annotations), nil
+	return notAllowed, nil
 }
 
 // surfaceNameNotAllowed pauses a Buckety whose name is outside its

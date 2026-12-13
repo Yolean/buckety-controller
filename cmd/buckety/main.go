@@ -165,7 +165,7 @@ func main() {
 		os.Exit(1)
 	}
 	if enableWebhook {
-		(&bkhook.Validator{Config: loaded, Reader: mgr.GetClient()}).Register(mgr)
+		(&bkhook.Validator{Config: loaded, Reader: mgr.GetClient(), Live: mgr.GetAPIReader()}).Register(mgr)
 		// Ready only once the webhook listener answers. The
 		// ValidatingWebhookConfiguration has failurePolicy Fail, so
 		// a Pod that is Ready - and therefore in the Service's

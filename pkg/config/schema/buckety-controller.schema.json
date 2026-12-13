@@ -36,7 +36,7 @@
           "allowedNamePrefixes": {
             "type": "array",
             "items": { "type": "string", "minLength": 1 },
-            "description": "Restricts the names this backend's Bucketies may resolve to: spec.name must resolve to a name starting with one of these prefixes, or with one listed in the Buckety namespace's annotation buckety.yolean.se/allowed-name-prefixes (comma-separated). Each entry may reference ${namespace} and ${backend.X}, e.g. site-${namespace}. (end a prefix with a character namespace names cannot hold, such as a dot, so one namespace's prefix cannot reach another's). Omit for no restriction; an empty list allows only the annotation's prefixes. Admission rejects a Buckety outside them; the reconciler re-checks on every pass and, when the annotation was withdrawn, pauses the Buckety and revokes its accesses, keeping the backend resource."
+            "description": "Restricts the names this backend's Bucketies may resolve to: spec.name must resolve to a name starting with one of these prefixes, or with one listed in the Buckety namespace's annotation buckety.yolean.se/allowed-name-prefixes (comma-separated). Each entry may reference ${namespace} and ${backend.X}, e.g. site-${namespace}. (end a prefix with a character namespace names cannot hold, such as a dot, so one namespace's prefix cannot reach another's). Omit for no restriction (a kadm backend with securityProtocol refuses that at startup); an empty list allows only the annotation's prefixes. Admission rejects a Buckety outside them; the reconciler re-checks on every pass and, when the annotation was withdrawn, pauses the Buckety and revokes its accesses, keeping the backend resource."
           },
           "parameters": {
             "type": "object",

@@ -133,6 +133,13 @@ func TestIntegration(t *testing.T) {
 	writer := grant(t, "writer", "Writer", nil, nil)
 	reader := grant(t, "reader", "Reader", map[string]string{"consumerGroupPrefix": run + ".reader"}, nil)
 	rw := grant(t, "rw", "ReadWrite", map[string]string{"consumerGroupPrefix": run + ".rw"}, nil)
+	writerG := grant(t, "writer-g", "Writer", map[string]string{"consumerGroupPrefix": run + ".writer-g"}, nil)
+
+	// A record on the other topic, as the controller (a super user),
+	// so that a consumer refused it is refused, not merely idle.
+	if err := produce(ctx, d.kclient, other, "on-other"); err != nil {
+		t.Fatalf("produce to %s as the controller: %v", other, err)
+	}
 
 	t.Run("secret", func(t *testing.T) {
 		want := []string{"bootstrap", "mechanism", "password", "securityProtocol", "topic", "username"}
@@ -172,8 +179,8 @@ func TestIntegration(t *testing.T) {
 		if err := produce(ctx, c2, other, "x"); !errors.Is(err, kerr.TopicAuthorizationFailed) {
 			t.Errorf("produce to another topic: %v, want TOPIC_AUTHORIZATION_FAILED", err)
 		}
-		if err := commit(ctx, c, run+".reader.g", topic); err == nil {
-			t.Error("Writer committed offsets in a group")
+		if err := commit(ctx, c, run+".reader.g", topic); !errors.Is(err, kerr.GroupAuthorizationFailed) {
+			t.Errorf("Writer without a group grant committed offsets: %v, want GROUP_AUTHORIZATION_FAILED", err)
 		}
 		if _, err := kadm.NewClient(c).DescribeTopicConfigs(ctx, topic); err != nil {
 			t.Errorf("describe configs of the granted topic: %v", err)
@@ -192,14 +199,50 @@ func TestIntegration(t *testing.T) {
 		if err := commit(ctx, c, run+".rw.g1", topic); !errors.Is(err, kerr.GroupAuthorizationFailed) {
 			t.Errorf("commit in another access's group: %v, want GROUP_AUTHORIZATION_FAILED", err)
 		}
-		if err := produce(ctx, clientFor(t, reader.SecretData), topic, "x"); err == nil {
-			t.Error("Reader produced")
+		// An idempotent producer holding WRITE on no topic is refused
+		// at InitProducerId (KIP-679), before any topic is checked.
+		if err := produce(ctx, clientFor(t, reader.SecretData), topic, "x"); !errors.Is(err, kerr.ClusterAuthorizationFailed) {
+			t.Errorf("Reader produced idempotently: %v, want CLUSTER_AUTHORIZATION_FAILED", err)
 		}
-		if _, err := consume(ctx, reader.SecretData, other, 1); err == nil {
-			t.Error("Reader consumed another topic")
+		if err := produce(ctx, clientFor(t, reader.SecretData, kgo.DisableIdempotentWrite()), topic, "x"); !errors.Is(err, kerr.TopicAuthorizationFailed) {
+			t.Errorf("Reader produced: %v, want TOPIC_AUTHORIZATION_FAILED", err)
+		}
+		if recs, err := consume(ctx, reader.SecretData, other, 1); !errors.Is(err, kerr.TopicAuthorizationFailed) {
+			t.Errorf("Reader consumed another topic: %d records, %v, want TOPIC_AUTHORIZATION_FAILED", len(recs), err)
 		}
 		if _, err := kadm.NewClient(c).CreateTopic(ctx, 1, -1, nil, run+".created"); !errors.Is(err, kerr.TopicAuthorizationFailed) && !errors.Is(err, kerr.ClusterAuthorizationFailed) {
 			t.Errorf("Reader created a topic: %v", err)
+		}
+	})
+
+	// A Writer with consumerGroupPrefix may use its groups (for
+	// membership), but without topic READ commits no offsets.
+	t.Run("writer with a group", func(t *testing.T) {
+		if got, want := aclsOf(t, d, writerG.Principal), aclStrings(wantACLs(topic, "Writer", run+".writer-g")); !slices.Equal(got, want) {
+			t.Errorf("ACLs %v, want %v", got, want)
+		}
+		c := clientFor(t, writerG.SecretData)
+		if err := commit(ctx, c, run+".writer-g.g1", topic); !errors.Is(err, kerr.TopicAuthorizationFailed) {
+			t.Errorf("commit in its own group: %v, want TOPIC_AUTHORIZATION_FAILED (group allowed, topic READ not)", err)
+		}
+		if err := commit(ctx, c, run+".reader.g1", topic); !errors.Is(err, kerr.GroupAuthorizationFailed) {
+			t.Errorf("commit in another access's group: %v, want GROUP_AUTHORIZATION_FAILED", err)
+		}
+	})
+
+	// Idempotent producers (franz-go's default, as enable.idempotence
+	// is the Java client's) need no IDEMPOTENT_WRITE on the cluster:
+	// since KIP-679 the broker accepts topic WRITE for InitProducerId.
+	t.Run("idempotent producers", func(t *testing.T) {
+		for name, s := range map[string]map[string][]byte{"Writer": writer.SecretData, "ReadWrite": rw.SecretData} {
+			c := clientFor(t, s)
+			if err := produce(ctx, c, topic, "idempotent"); err != nil {
+				t.Errorf("%s: produce: %v", name, err)
+				continue
+			}
+			if id, _, err := c.ProducerID(ctx); err != nil || id < 0 {
+				t.Errorf("%s: not idempotent: producer id %d, %v", name, id, err)
+			}
 		}
 	})
 
@@ -302,6 +345,19 @@ func TestIntegration(t *testing.T) {
 		eventually(t, "login after the credential was restored", func() error { return clientFor(t, reader.SecretData).Ping(ctx) })
 	})
 
+	if protocol == protocolSASLSSL {
+		t.Run("tls", func(t *testing.T) {
+			if secretReads == 0 {
+				t.Error("the CA was never read from caSecret")
+			}
+			noCA := clone(rw.SecretData)
+			delete(noCA, "ca.crt")
+			if err := clientFor(t, noCA).Ping(ctx); err == nil || !strings.Contains(err.Error(), "certificate") {
+				t.Errorf("a client without the CA: %v, want a certificate error", err)
+			}
+		})
+	}
+
 	t.Run("revoke", func(t *testing.T) {
 		if err := d.RevokeAccess(ctx, writer.Principal); err != nil {
 			t.Fatal(err)
@@ -314,20 +370,18 @@ func TestIntegration(t *testing.T) {
 			t.Errorf("second revoke: %v", err)
 		}
 		delete(principals, "writer")
+
+		// The reader holds an operator's DENY (drift subtest), which
+		// alignment keeps and revocation deletes.
+		if err := d.RevokeAccess(ctx, reader.Principal); err != nil {
+			t.Fatal(err)
+		}
+		if got := aclsOf(t, d, reader.Principal); len(got) != 0 {
+			t.Errorf("ACLs left after revoking the reader: %v", got)
+		}
+		delete(principals, "reader")
 	})
 
-	if protocol == protocolSASLSSL {
-		t.Run("tls", func(t *testing.T) {
-			if secretReads == 0 {
-				t.Error("the CA was never read from caSecret")
-			}
-			noCA := clone(reader.SecretData)
-			delete(noCA, "ca.crt")
-			if err := clientFor(t, noCA).Ping(ctx); err == nil {
-				t.Error("a client without the CA connected")
-			}
-		})
-	}
 }
 
 func envOr(k, def string) string {

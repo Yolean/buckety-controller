@@ -2,9 +2,11 @@
 // webhook for Buckety + BucketyAccess. SPEC §Non-goals says no
 // cross-resource invariants; this webhook focuses on per-resource
 // parameter validation and naming-template resolution. It reads two
-// other objects, from the manager's cache: a BucketyAccess's
-// Buckety, to find the driver that validates the access, and a
-// Buckety's Namespace, for the name prefixes it may use.
+// other objects: a BucketyAccess's Buckety, to find the driver that
+// validates the access, and a Buckety's Namespace, for the name
+// prefixes it may use. Both come from the manager's cache, and from
+// the API server when the cache lacks the object or its answer would
+// deny (Validator.Live).
 //
 // CRD-level CEL handles immutability of spec.backend / spec.name /
 // bucketyRef / credentialsSecretName, so the webhook does not
@@ -14,6 +16,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -43,6 +46,21 @@ type Validator struct {
 	// allowedNamePrefixes. nil skips the checks that need it
 	// (tests).
 	Reader client.Reader
+	// Live reads from the API server, for what the cache may not
+	// have yet when objects are applied together: a NotFound, and a
+	// Namespace whose cached annotations deny a name. nil leaves the
+	// cache's answer (tests).
+	Live client.Reader
+}
+
+// get reads key from the cache, and from the API server when the
+// cache does not have it.
+func (v *Validator) get(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	err := v.Reader.Get(ctx, key, obj)
+	if apierrors.IsNotFound(err) && v.Live != nil {
+		err = v.Live.Get(ctx, key, obj)
+	}
+	return err
 }
 
 // Register installs the handler at /validate on the manager's
@@ -114,11 +132,10 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 			return admission.Denied(fmt.Sprintf("spec.name: resolves to %q: %v", resolved, err))
 		}
 		if backend.RestrictsNames() {
-			annotations, err := v.namespaceAnnotations(ctx, bky.Namespace)
-			if err != nil {
-				return admission.Errored(http.StatusInternalServerError, err)
-			}
-			if err := backend.CheckName(resolved, bky.Namespace, annotations); err != nil {
+			if err := v.checkName(ctx, backend, resolved, bky.Namespace); err != nil {
+				if errors.Is(err, errReadNamespace) {
+					return admission.Errored(http.StatusInternalServerError, err)
+				}
 				return admission.Denied(fmt.Sprintf("spec.name: resolves to %v", err))
 			}
 		}
@@ -254,8 +271,11 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 		return admission.Allowed("")
 	}
 	var bky bucketyv1.Buckety
-	if err := v.Reader.Get(ctx, client.ObjectKey{Namespace: access.Namespace, Name: access.Spec.BucketyRef.Name}, &bky); err != nil {
+	if err := v.get(ctx, client.ObjectKey{Namespace: access.Namespace, Name: access.Spec.BucketyRef.Name}, &bky); err != nil {
 		if apierrors.IsNotFound(err) {
+			// Not in the API server either (v.get): the Buckety does
+			// not exist yet, and the reconciler validates the access
+			// before its first grant.
 			return admission.Allowed("")
 		}
 		return admission.Errored(http.StatusInternalServerError, err)
@@ -279,14 +299,34 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 	return admission.Allowed("")
 }
 
-// namespaceAnnotations returns the annotations of Namespace name.
-func (v *Validator) namespaceAnnotations(ctx context.Context, name string) (map[string]string, error) {
+// errReadNamespace marks a failure to read the Namespace, as
+// opposed to a name it does not allow.
+var errReadNamespace = errors.New("read Namespace for its allowed name prefixes")
+
+// checkName checks name against the prefixes namespace may use on
+// backend (config.Backend.CheckName). The cache answers an allowed
+// name; a denial is confirmed by a live read, since an annotation
+// applied together with the Buckety may not have reached the cache.
+func (v *Validator) checkName(ctx context.Context, backend config.Backend, name, namespace string) error {
 	if v.Reader == nil {
-		return nil, fmt.Errorf("no reader to look up Namespace %q's allowed name prefixes", name)
+		return fmt.Errorf("%w %q: no reader", errReadNamespace, namespace)
 	}
-	var ns corev1.Namespace
-	if err := v.Reader.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
-		return nil, fmt.Errorf("read Namespace %q for its allowed name prefixes: %w", name, err)
+	var denied error
+	for _, rd := range []client.Reader{v.Reader, v.Live} {
+		if rd == nil {
+			break
+		}
+		var ns corev1.Namespace
+		err := rd.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
+		if apierrors.IsNotFound(err) && rd == v.Reader && v.Live != nil {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w %q: %v", errReadNamespace, namespace, err)
+		}
+		if denied = backend.CheckName(name, namespace, ns.Annotations); denied == nil {
+			return nil
+		}
 	}
-	return ns.Annotations, nil
+	return denied
 }

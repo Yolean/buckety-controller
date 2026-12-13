@@ -142,7 +142,7 @@ any host:
 | Role | Topic (literal) | Consumer groups (prefixed `consumerGroupPrefix`) |
 | --- | --- | --- |
 | `Reader` | READ, DESCRIBE, DESCRIBE_CONFIGS | READ |
-| `Writer` | WRITE, DESCRIBE, DESCRIBE_CONFIGS | none |
+| `Writer` | WRITE, DESCRIBE, DESCRIBE_CONFIGS | READ, if `consumerGroupPrefix` is set |
 | `ReadWrite` | READ, WRITE, DESCRIBE, DESCRIBE_CONFIGS | READ |
 
 Every reconcile corrects the principal's ALLOW ACLs to exactly this
@@ -155,13 +155,30 @@ taken over: its password is replaced and its ACLs aligned.
 
 Per-access credentials isolate namespaces only together with
 *Name prefixes* below: without `allowedNamePrefixes`, a namespace
-can name, and with adoption claim, another namespace's topic.
+could name, and with adoption claim, another namespace's topic. A
+backend with `securityProtocol` therefore must set
+`allowedNamePrefixes`; the controller refuses to start without it.
+
+**Idempotent producers** need nothing more: `enable.idempotence`,
+the default of the Java client and franz-go, takes
+`IDEMPOTENT_WRITE` on the cluster or, since Kafka 3.0 (KIP-679),
+`WRITE` on a topic. The broker checks the cluster grant first and
+denies it silently, so every idempotent producer's start counts in
+the authorizer's denied-request rate, which is therefore not a
+signal of misuse on its own. A principal with `WRITE` on no topic
+(a `Reader`) that starts an idempotent producer is refused with
+`CLUSTER_AUTHORIZATION_FAILED`. Transactional producers would need
+`WRITE` on a transactional id, which is not granted.
 
 **consumerGroupPrefix** is the one access parameter. It must start
 with the access's namespace and a dot (`shop.orders-reader`), so
 one namespace's groups never overlap another's; `Reader` and
-`ReadWrite` need one, `Writer` takes none. A client that commits
-offsets uses group ids starting with it.
+`ReadWrite` need one. For a `Writer` it is optional and grants the
+same group READ: a producer that coordinates through group
+membership (leader election, work assignment) needs it, while
+without topic READ it still cannot consume or commit offsets for
+the topic. A client that commits offsets uses group ids starting
+with it.
 
 ```yaml
 apiVersion: buckety.yolean.se/v1alpha1
@@ -178,9 +195,10 @@ spec:
     consumerGroupPrefix: shop.orders-reader
 ```
 
-`defaultAccess` carries no parameters, so on a backend with
-`securityProtocol` only `defaultAccess: {role: Writer}` is
-accepted; Readers are explicit `BucketyAccess` objects.
+`defaultAccess` carries no parameters (not yet supported; planned
+as a follow-up), so on a backend with `securityProtocol` only
+`defaultAccess: {role: Writer}` is accepted, without a group grant;
+Readers are explicit `BucketyAccess` objects.
 
 **The password** is 32 characters of `A-Za-z0-9-._~`, generated at
 the first grant and read back from the Secret on every later one,
@@ -236,7 +254,8 @@ with one listed in its Namespace's annotation
 topics that do not follow the convention. Namespaced roles cannot
 edit Namespace annotations, so the cluster operator owns both.
 `allowedNamePrefixes: []` allows only annotated prefixes; without
-the key, names are unrestricted.
+the key, names are unrestricted, which a backend with
+`securityProtocol` refuses at startup.
 
 The webhook rejects a name outside the prefixes. The reconciler
 checks every pass, since an annotation can be withdrawn: the

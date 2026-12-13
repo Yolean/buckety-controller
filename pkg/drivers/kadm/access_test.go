@@ -39,6 +39,7 @@ func TestDecodeConfig(t *testing.T) {
 		{"sasl_ssl clients over a sasl_plaintext admin connection", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"u","password":"p"},"securityProtocol":"SASL_SSL"}`, "needs an encrypted admin connection"},
 		{"scoped with an anonymous TLS admin", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SSL"},"securityProtocol":"SASL_SSL"}`, "needs the controller to authenticate"},
 		{"scoped with a dotted admin username", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"kafka.admin","password":"p"},"securityProtocol":"SASL_PLAINTEXT"}`, "without a dot"},
+		{"scoped with an admin username that is no access's", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"Admin.User","password":"p"},"securityProtocol":"SASL_PLAINTEXT"}`, "without a dot"},
 		{"dotted admin username without per-access credentials", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"kafka.admin","password":"p"}}`, ""},
 		{"sasl admin without password", `{"seedBrokers":["k:9095"],"admin":{"securityProtocol":"SASL_SSL","username":"u"}}`, "admin.password are required"},
 		{"plaintext admin with a credential", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"PLAINTEXT","username":"u","password":"p"}}`, "need admin.securityProtocol"},
@@ -93,7 +94,8 @@ func TestValidateAccess(t *testing.T) {
 		{"scoped readwrite needs prefix", scopedDriver(), "ReadWrite", nil, "required for role ReadWrite"},
 		{"scoped default role needs prefix", scopedDriver(), "", nil, "required for role ReadWrite"},
 		{"scoped writer without prefix", scopedDriver(), "Writer", nil, ""},
-		{"scoped writer with prefix", scopedDriver(), "Writer", map[string]string{"consumerGroupPrefix": "site-a.x"}, "role Writer"},
+		{"scoped writer with prefix", scopedDriver(), "Writer", map[string]string{"consumerGroupPrefix": "site-a.x"}, ""},
+		{"scoped writer with a foreign prefix", scopedDriver(), "Writer", map[string]string{"consumerGroupPrefix": "site-b.x"}, "must start with the access's namespace"},
 		{"scoped reader", scopedDriver(), "Reader", map[string]string{"consumerGroupPrefix": "site-a.notifications-v1"}, ""},
 		{"namespace alone is a prefix", scopedDriver(), "Reader", map[string]string{"consumerGroupPrefix": "site-a."}, ""},
 		{"dash does not separate", scopedDriver(), "Reader", map[string]string{"consumerGroupPrefix": "site-a-b.x"}, "must start with"},
@@ -122,6 +124,7 @@ func TestWantACLs(t *testing.T) {
 	}{
 		{"Reader", "ns.r", []string{"DESCRIBE TOPIC:LITERAL:ns.t.001", "DESCRIBE_CONFIGS TOPIC:LITERAL:ns.t.001", "READ GROUP:PREFIXED:ns.r", "READ TOPIC:LITERAL:ns.t.001"}},
 		{"Writer", "", []string{"DESCRIBE TOPIC:LITERAL:ns.t.001", "DESCRIBE_CONFIGS TOPIC:LITERAL:ns.t.001", "WRITE TOPIC:LITERAL:ns.t.001"}},
+		{"Writer", "ns.w", []string{"DESCRIBE TOPIC:LITERAL:ns.t.001", "DESCRIBE_CONFIGS TOPIC:LITERAL:ns.t.001", "READ GROUP:PREFIXED:ns.w", "WRITE TOPIC:LITERAL:ns.t.001"}},
 		{"ReadWrite", "ns.rw", []string{"DESCRIBE TOPIC:LITERAL:ns.t.001", "DESCRIBE_CONFIGS TOPIC:LITERAL:ns.t.001", "READ GROUP:PREFIXED:ns.rw", "READ TOPIC:LITERAL:ns.t.001", "WRITE TOPIC:LITERAL:ns.t.001"}},
 		// The CRD defaults the role to ReadWrite.
 		{"", "ns.rw", []string{"DESCRIBE TOPIC:LITERAL:ns.t.001", "DESCRIBE_CONFIGS TOPIC:LITERAL:ns.t.001", "READ GROUP:PREFIXED:ns.rw", "READ TOPIC:LITERAL:ns.t.001", "WRITE TOPIC:LITERAL:ns.t.001"}},
@@ -249,14 +252,21 @@ func TestCAFromSecret(t *testing.T) {
 		return data, readErr
 	})
 
+	// A read the caller cancelled is not remembered.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	readErr = context.Canceled
+	if _, err := drv.ca(cancelled); err == nil || reads != 1 {
+		t.Fatalf("cancelled read: %d reads, %v", reads, err)
+	}
 	readErr = errors.New("forbidden")
-	if _, err := drv.ca(context.Background()); err == nil || !strings.Contains(err.Error(), "forbidden") {
-		t.Fatalf("read error: %v", err)
+	if _, err := drv.ca(context.Background()); err == nil || !strings.Contains(err.Error(), "forbidden") || reads != 2 {
+		t.Fatalf("read error after a cancelled read: %d reads, %v", reads, err)
 	}
 	// A failure is answered from memory until caTTL has passed.
 	readErr = nil
 	data = map[string][]byte{"ca.crt": ca}
-	if _, err := drv.ca(context.Background()); err == nil || reads != 1 {
+	if _, err := drv.ca(context.Background()); err == nil || reads != 2 {
 		t.Fatalf("failure not remembered: %d reads, %v", reads, err)
 	}
 	now = now.Add(caTTL)

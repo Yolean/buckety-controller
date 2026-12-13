@@ -63,7 +63,7 @@
         },
         "parameters": {
           "additionalProperties": false,
-          "description": "Schema for BucketyAccess.spec.parameters when the referenced Buckety's backend resolves to the kadm driver. Admission additionally checks what this schema cannot: consumerGroupPrefix starts with the access's namespace and a dot, Writer takes none, and Reader and ReadWrite need one on a backend with securityProtocol.",
+          "description": "Schema for BucketyAccess.spec.parameters when the referenced Buckety's backend resolves to the kadm driver. Admission additionally checks what this schema cannot: consumerGroupPrefix starts with the access's namespace and a dot, and Reader and ReadWrite need one on a backend with securityProtocol (for Writer it is optional).",
           "properties": {
             "consumerGroupPrefix": {
               "description": "Prefix of the consumer group ids the access may use: READ on groups with this prefix (PREFIXED ACL). Must start with the access's namespace and a dot, e.g. tenant1.orders-reporting.",

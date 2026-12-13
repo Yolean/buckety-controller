@@ -177,6 +177,37 @@ backends:
 	}
 }
 
+// prefixesRequiredDriver is a driver whose backends must set
+// allowedNamePrefixes (registry.NamePrefixesRequired).
+type prefixesRequiredDriver struct{ stubDriver }
+
+func (prefixesRequiredDriver) NamePrefixesRequired() string { return "stub isolates by name" }
+
+func TestLoadNamePrefixesRequired(t *testing.T) {
+	registry.Register("cfgstub4", "0.0.1", func(json.RawMessage) (registry.Driver, error) {
+		return prefixesRequiredDriver{}, nil
+	})
+	load := func(prefixes string) error {
+		dir := t.TempDir()
+		y := "backends:\n- name: be\n  driver: cfgstub4\n" + prefixes
+		if err := os.WriteFile(filepath.Join(dir, Filename), []byte(y), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(dir)
+		return err
+	}
+	for _, missing := range []string{"", "  allowedNamePrefixes:\n", "  allowedNamePrefixes: null\n"} {
+		if err := load(missing); err == nil || !strings.Contains(err.Error(), "allowedNamePrefixes is required: stub isolates by name") {
+			t.Errorf("%q: %v", missing, err)
+		}
+	}
+	for _, ok := range []string{"  allowedNamePrefixes: []\n", "  allowedNamePrefixes:\n  - ${namespace}.\n"} {
+		if err := load(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+}
+
 func TestLoadAllowedNamePrefixes(t *testing.T) {
 	registry.Register("cfgstub3", "0.0.1", func(json.RawMessage) (registry.Driver, error) {
 		return stubDriver{}, nil

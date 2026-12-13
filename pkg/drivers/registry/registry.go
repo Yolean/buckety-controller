@@ -304,6 +304,19 @@ func UseSecretReader(d Driver, r SecretReader) {
 	}
 }
 
+// NamePrefixesRequired returns why a backend on d must set
+// allowedNamePrefixes, or "" when it need not: drivers with the
+// optional capability NamePrefixesRequired() string, such as kadm
+// with per-access credentials, whose isolation between namespaces
+// holds only when each namespace is confined to its own names.
+// An explicit empty list satisfies it.
+func NamePrefixesRequired(d Driver) string {
+	if r, ok := d.(interface{ NamePrefixesRequired() string }); ok {
+		return r.NamePrefixesRequired()
+	}
+	return ""
+}
+
 // ErrParameterDrift is the typed error EnsureBuckety returns when
 // it observes drift on the backend it cannot reconcile in place
 // (e.g. Kafka partition shrink). The controller maps this to a

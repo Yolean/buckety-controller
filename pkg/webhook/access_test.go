@@ -136,6 +136,10 @@ func TestAccessValidatedByItsDriver(t *testing.T) {
 		access("site-a", "reader", "ops", bucketyv1.RoleReadWrite, map[string]string{"consumerGroupPrefix": "site-b.reader"}), nil), "must start with the access's namespace")
 	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create,
 		access("site-a", "writer", "ops", bucketyv1.RoleWriter, nil), nil))
+	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create,
+		access("site-a", "writer", "ops", bucketyv1.RoleWriter, map[string]string{"consumerGroupPrefix": "site-a.writer"}), nil))
+	wantDenied(t, review(t, v, "BucketyAccess", admissionv1.Create,
+		access("site-a", "writer", "ops", bucketyv1.RoleWriter, map[string]string{"consumerGroupPrefix": "site-b.writer"}), nil), "must start with the access's namespace")
 	// The Buckety may not exist yet: the reconciler validates then.
 	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create,
 		access("site-a", "reader", "later", bucketyv1.RoleReader, nil), nil))
@@ -183,4 +187,36 @@ func TestUnscopedBackendUnchanged(t *testing.T) {
 	b.Spec.DefaultAccess = &bucketyv1.DefaultAccess{CredentialsSecretName: "ops-topic", Role: bucketyv1.RoleReader}
 	wantAllowed(t, review(t, v, "Buckety", admissionv1.Create, b, nil))
 	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create, access("t1", "r", "ops", bucketyv1.RoleReader, nil), nil))
+}
+
+// Objects applied together: the cache may not have a Namespace, its
+// newest annotation, or a Buckety yet. The webhook then asks the API
+// server (Validator.Live) instead of erroring, denying or skipping.
+func TestAppliedTogether(t *testing.T) {
+	live := scopedValidator(t,
+		namespace("site-a", "shared-events."),
+		namespace("site-new", ""),
+		topic("site-a", "ops", "site-a.operations.001"),
+	).Reader
+	v := scopedValidator(t, namespace("site-a", "")) // the cache lags
+	v.Live = live
+
+	// The annotation is not in the cache yet.
+	wantAllowed(t, review(t, v, "Buckety", admissionv1.Create, topic("site-a", "events", "shared-events.001"), nil))
+	// Nor is the Namespace.
+	wantAllowed(t, review(t, v, "Buckety", admissionv1.Create, topic("site-new", "x", "site-site-new.x"), nil))
+	// A denial stands when the API server agrees.
+	wantDenied(t, review(t, v, "Buckety", admissionv1.Create, topic("site-a", "other", "other-events.001"), nil), "does not start")
+	// The Buckety is not in the cache yet: the access is still
+	// validated by its driver.
+	wantDenied(t, review(t, v, "BucketyAccess", admissionv1.Create,
+		access("site-a", "reader", "ops", bucketyv1.RoleReader, nil), nil), "consumerGroupPrefix is required")
+	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create,
+		access("site-a", "reader", "ops", bucketyv1.RoleReader, map[string]string{"consumerGroupPrefix": "site-a.reader"}), nil))
+
+	// Without Live, the cache's answer.
+	v.Live = nil
+	wantDenied(t, review(t, v, "Buckety", admissionv1.Create, topic("site-a", "events", "shared-events.001"), nil), "does not start")
+	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create,
+		access("site-a", "reader", "ops", bucketyv1.RoleReader, nil), nil))
 }
