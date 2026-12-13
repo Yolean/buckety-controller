@@ -120,18 +120,28 @@ func (r *Reconciler) namespaceToBucketies(ctx context.Context, obj client.Object
 // bky's namespace may use on backend (config.Backend.CheckName). The
 // first error is the reason it is not allowed; the second a failure
 // to read the Namespace. The cache answers an allowed name; a denial
-// is confirmed by a live read, since an annotation applied together
-// with the Buckety may not have reached the cache yet.
-func (r *Reconciler) nameAllowed(ctx context.Context, backend config.Backend, bky *bucketyv1.Buckety, name string) (notAllowed, readErr error) {
+// or a Namespace the cache lacks is confirmed by a live read, since
+// an annotation applied together with the Buckety may not have
+// reached the cache yet. live reads only from the API server, for
+// decisions that cannot be undone.
+func (r *Reconciler) nameAllowed(ctx context.Context, backend config.Backend, bky *bucketyv1.Buckety, name string, live bool) (notAllowed, readErr error) {
 	if !backend.RestrictsNames() {
 		return nil, nil
 	}
-	for _, rd := range []client.Reader{r.Client, r.Live} {
+	readers := []client.Reader{r.Client, r.Live}
+	if live {
+		readers = []client.Reader{r.liveReader()}
+	}
+	for i, rd := range readers {
 		if rd == nil {
 			break
 		}
 		var ns corev1.Namespace
-		if err := rd.Get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns); err != nil {
+		err := rd.Get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns)
+		if apierrors.IsNotFound(err) && i+1 < len(readers) && readers[i+1] != nil {
+			continue
+		}
+		if err != nil {
 			return nil, fmt.Errorf("read Namespace %q for its allowed name prefixes: %w", bky.Namespace, err)
 		}
 		if notAllowed = backend.CheckName(name, bky.Namespace, ns.Annotations); notAllowed == nil {
@@ -266,7 +276,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// Also checked at admission; here for webhook-disabled
 		// deployments and an annotation withdrawn since.
-		notAllowed, err := r.nameAllowed(ctx, backend, &bky, resolved)
+		notAllowed, err := r.nameAllowed(ctx, backend, &bky, resolved, false)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -354,7 +364,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// The name was allowed when it was frozen, but the namespace
 	// annotation that allowed it can be withdrawn: every pass checks.
-	notAllowed, err := r.nameAllowed(ctx, backend, &bky, bky.Status.BackendResourceName)
+	notAllowed, err := r.nameAllowed(ctx, backend, &bky, bky.Status.BackendResourceName, false)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -530,9 +540,10 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, bky *bucketyv1.Buckety
 	}
 
 	// Nor is a resource whose name the namespace may no longer use:
-	// such a Buckety only keeps its resource.
+	// such a Buckety only keeps its resource. Live read: a withdrawal
+	// the cache has not seen must not let the deletion through.
 	if bky.Spec.RetentionPolicy == bucketyv1.RetentionDelete && bky.Status.BackendResourceName != "" && unavailableReason == "" {
-		notAllowed, err := r.nameAllowed(ctx, backend, bky, bky.Status.BackendResourceName)
+		notAllowed, err := r.nameAllowed(ctx, backend, bky, bky.Status.BackendResourceName, true)
 		if err != nil {
 			return ctrl.Result{}, err
 		}

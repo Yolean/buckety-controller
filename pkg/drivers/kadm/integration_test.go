@@ -358,6 +358,50 @@ func TestIntegration(t *testing.T) {
 		})
 	}
 
+	// A first grant whose ACLs fail leaves no credential behind: no
+	// Secret would carry its password, and an access deleted before
+	// it ever succeeded has no principal in status to revoke.
+	t.Run("failed first grant deletes its credential", func(t *testing.T) {
+		user := run + ".rollback"
+		hasCredential := func() (bool, error) {
+			described, err := d.aclient.DescribeUserSCRAMs(ctx, user)
+			if err != nil {
+				return false, err
+			}
+			r, ok := described[user]
+			return ok && r.Err == nil && hasSha512(r.CredInfos), nil
+		}
+		gctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		written := false
+		// The ACLs fail after the credential is on the broker, and the
+		// grant's context is done by then: the rollback has its own.
+		d.aclAligner = func(context.Context, string, []acl) error {
+			eventually(t, "the credential written before the ACLs", func() error {
+				if ok, err := hasCredential(); err != nil || !ok {
+					return fmt.Errorf("credential present %v, %v", ok, err)
+				}
+				written = true
+				return nil
+			})
+			cancel()
+			return errors.New("injected ACL failure")
+		}
+		defer func() { d.aclAligner = nil }()
+		_, err := d.GrantAccess(gctx, registry.GrantRequest{
+			BucketyName: topic, AccessNamespace: run, AccessName: "rollback", Role: "Writer",
+		})
+		if err == nil || !strings.Contains(err.Error(), "injected") || !written {
+			t.Fatalf("grant: %v (credential written first: %v)", err, written)
+		}
+		eventually(t, "the credential deleted after the failed grant", func() error {
+			if ok, err := hasCredential(); err != nil || ok {
+				return fmt.Errorf("credential present %v, %v", ok, err)
+			}
+			return nil
+		})
+	})
+
 	t.Run("revoke", func(t *testing.T) {
 		if err := d.RevokeAccess(ctx, writer.Principal); err != nil {
 			t.Fatal(err)

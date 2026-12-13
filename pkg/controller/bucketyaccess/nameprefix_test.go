@@ -2,6 +2,8 @@ package bucketyaccess
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,6 +17,7 @@ import (
 
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
 	"github.com/Yolean/buckety-controller/pkg/config"
+	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
 )
 
 // When the annotation that allowed a Buckety's name is withdrawn,
@@ -132,4 +135,86 @@ func (l liveNamespace) Get(ctx context.Context, key client.ObjectKey, obj client
 		return nil
 	}
 	return l.Client.Get(ctx, key, obj, opts...)
+}
+
+// accessValidator is a grantRecorder whose driver validates the
+// whole access (registry.ValidateAccess), not only its parameters.
+type accessValidator struct {
+	*grantRecorder
+	seen *registry.AccessRequest
+}
+
+func (a accessValidator) ValidateAccess(req registry.AccessRequest) error {
+	*a.seen = req
+	if req.Role == string(bucketyv1.RoleReader) && req.Parameters["group"] != req.Namespace+".g" {
+		return errors.New("parameters.group must be <namespace>.g for Reader")
+	}
+	return nil
+}
+
+// The reconciler validates an access through the driver's
+// ValidateAccess, with its namespace, name and role, before every
+// grant: the check admission cannot make before the Buckety exists,
+// or makes not at all without the webhook.
+func TestAccessValidatedByItsDriverBeforeGrant(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucketyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := metav1.Now()
+	bky := &bucketyv1.Buckety{
+		ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "t1"},
+		Spec:       bucketyv1.BucketySpec{Backend: "be"},
+		Status: bucketyv1.BucketyStatus{
+			Backend: "be", BackendResourceName: "t1.events",
+			Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "EnsuredOnBackend", LastTransitionTime: now}},
+		},
+	}
+	access := &bucketyv1.BucketyAccess{
+		ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: "t1", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+		Spec: bucketyv1.BucketyAccessSpec{
+			BucketyRef: bucketyv1.BucketyRef{Name: "events"}, CredentialsSecretName: "reader-creds",
+			Role: bucketyv1.RoleReader, Parameters: map[string]string{"group": "t2.g"},
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(bky, access).
+		WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+		Build()
+	rec := &grantRecorder{data: map[string][]byte{"topic": []byte("t1.events")}}
+	seen := &registry.AccessRequest{}
+	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
+		"be": {Name: "be", Driver: accessValidator{grantRecorder: rec, seen: seen}},
+	}}}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("t1", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	var got bucketyv1.BucketyAccess
+	if err := cl.Get(ctx, types.NamespacedName{Namespace: "t1", Name: "reader"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Namespace != "t1" || seen.Name != "reader" || seen.Role != "Reader" || seen.Parameters["group"] != "t2.g" {
+		t.Errorf("ValidateAccess got %+v", *seen)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, "Ready"); c == nil || c.Reason != "InvalidParameters" || !strings.Contains(c.Message, "<namespace>.g") {
+		t.Errorf("conditions: %+v", got.Status.Conditions)
+	}
+	if rec.req != nil {
+		t.Error("granted an access its driver rejects")
+	}
+
+	got.Spec.Parameters = map[string]string{"group": "t1.g"}
+	if err := cl.Update(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("t1", "reader")); err != nil {
+		t.Fatal(err)
+	}
+	if rec.req == nil {
+		t.Error("a valid access was not granted")
+	}
 }

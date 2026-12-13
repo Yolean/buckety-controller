@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -144,13 +145,20 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 	if err := d.ensureCredential(ctx, user, pw, minted); err != nil {
 		return registry.GrantResult{}, err
 	}
-	if err := d.alignACLs(ctx, principal, want); err != nil {
+	align := d.alignACLs
+	if d.aclAligner != nil {
+		align = d.aclAligner
+	}
+	if err := align(ctx, principal, want); err != nil {
 		if minted {
 			// The password exists only in this process: no Secret
 			// will carry it, and an access deleted before its first
 			// successful grant has no principal in status to revoke.
-			// The next pass mints again.
-			if derr := d.deleteCredential(ctx, user); derr != nil {
+			// The next pass mints again. Its own context: the grant's
+			// may be what failed.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if derr := d.deleteCredential(cctx, user); derr != nil {
 				logr.FromContextOrDiscard(ctx).Error(derr, "kadm: delete the credential minted for a failed grant", "user", user)
 			}
 		}

@@ -44,6 +44,8 @@ func TestDecodeConfig(t *testing.T) {
 		{"sasl admin without password", `{"seedBrokers":["k:9095"],"admin":{"securityProtocol":"SASL_SSL","username":"u"}}`, "admin.password are required"},
 		{"plaintext admin with a credential", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"PLAINTEXT","username":"u","password":"p"}}`, "need admin.securityProtocol"},
 		{"admin without protocol", `{"seedBrokers":["k:9092"],"admin":{}}`, "admin.securityProtocol"},
+		{"unknown admin protocol", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_GSSAPI"}}`, "must be one of"},
+		{"admin password with a line break", `{"seedBrokers":["k:9092"],"admin":{"securityProtocol":"SASL_PLAINTEXT","username":"u","password":"p\n"}}`, "line break"},
 		{"caSecret without TLS", `{"seedBrokers":["k:9092"],"caSecret":{"namespace":"a","name":"b"}}`, "only with TLS"},
 		{"caSecret without name", `{"seedBrokers":["k:9095"],"admin":{"securityProtocol":"SSL"},"caSecret":{"namespace":"a"}}`, "caSecret.name"},
 		{"bad clientBootstrap", `{"seedBrokers":["k:9092"],"clientBootstrap":"k"}`, "host:port"},
@@ -76,6 +78,17 @@ func TestDecodeConfig(t *testing.T) {
 
 func scopedDriver() *Driver {
 	return &Driver{cfg: &Config{SeedBrokers: []string{"k:9095"}, SecurityProtocol: protocolSASLSSL}}
+}
+
+// Per-access ACLs isolate namespaces only with allowedNamePrefixes,
+// so config.Load refuses a scoped backend without them.
+func TestNamePrefixesRequired(t *testing.T) {
+	if why := registry.NamePrefixesRequired(scopedDriver()); why == "" {
+		t.Error("a backend with securityProtocol does not require allowedNamePrefixes")
+	}
+	if why := registry.NamePrefixesRequired(&Driver{cfg: &Config{SeedBrokers: []string{"k:9092"}}}); why != "" {
+		t.Errorf("a v0.1 backend requires allowedNamePrefixes: %s", why)
+	}
 }
 
 func TestValidateAccess(t *testing.T) {

@@ -219,12 +219,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// Revocation is confirmed by a live read: the cache may not
 			// have the annotation that allows the name yet.
 			var notAllowed error
-			for _, rd := range []client.Reader{r.Client, r.Live} {
+			for i, rd := range []client.Reader{r.Client, r.Live} {
 				if rd == nil {
 					break
 				}
 				var ns corev1.Namespace
-				if err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns); err != nil {
+				err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns)
+				if apierrors.IsNotFound(err) && i == 0 && r.Live != nil {
+					continue
+				}
+				if err != nil {
 					return ctrl.Result{}, err
 				}
 				if notAllowed = backend.CheckName(bky.Status.BackendResourceName, access.Namespace, ns.Annotations); notAllowed == nil {

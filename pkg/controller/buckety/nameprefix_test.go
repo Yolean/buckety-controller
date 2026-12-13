@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -128,4 +129,72 @@ func TestNameOutsideAllowedPrefixes(t *testing.T) {
 	if meta.FindStatusCondition(got.Status.Conditions, "NameNotAllowed") != nil || got.Status.BackendResourceName != "site-x.operations" {
 		t.Errorf("allowed by the live Namespace: %+v", got.Status)
 	}
+}
+
+// The deletion path reads the Namespace live: a withdrawal the cache
+// has not seen yet must not let retentionPolicy=Delete delete a
+// resource the namespace may no longer use.
+func TestDeleteReadsNamePrefixesLive(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucketyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	cached := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:        "t1",
+		Annotations: map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: "shared."},
+	}}
+	bky := &bucketyv1.Buckety{
+		ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "t1", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+		Spec:       bucketyv1.BucketySpec{Backend: "be", Name: "shared.events", RetentionPolicy: bucketyv1.RetentionDelete},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cached, bky).
+		WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+		Build()
+	drv := &provisioningDriver{}
+	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
+		"be": {Name: "be", Driver: drv, AllowedNamePrefixes: []string{"site-${namespace}."}},
+	}}}
+	key := types.NamespacedName{Namespace: "t1", Name: "events"}
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	var got bucketyv1.Buckety
+	if err := cl.Get(ctx, key, &got); err != nil || got.Status.BackendResourceName != "shared.events" {
+		t.Fatalf("not stamped: %+v %v", got.Status, err)
+	}
+
+	// Withdrawn on the API server; the cache still has it.
+	r.Live = liveNamespace{Client: cl, ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "t1"}}}
+	if err := cl.Delete(ctx, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if drv.deletes != 0 {
+		t.Error("DeleteBuckety ran on a withdrawal only the API server had")
+	}
+	if err := cl.Get(ctx, key, &got); !apierrors.IsNotFound(err) {
+		t.Errorf("finalizer kept: %v", err)
+	}
+}
+
+// liveNamespace is an API server view with a newer Namespace than
+// the cache, and otherwise the same objects.
+type liveNamespace struct {
+	client.Client
+	ns *corev1.Namespace
+}
+
+func (l liveNamespace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if ns, ok := obj.(*corev1.Namespace); ok && key.Name == l.ns.Name {
+		l.ns.DeepCopyInto(ns)
+		return nil
+	}
+	return l.Client.Get(ctx, key, obj, opts...)
 }

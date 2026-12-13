@@ -71,6 +71,9 @@ type Driver struct {
 	// an existing topic with, so unit tests can observe them
 	// without a broker.
 	mutator topicMutator
+	// aclAligner, when set, replaces alignACLs in GrantAccess, so
+	// tests can fail a grant after its credential was written.
+	aclAligner func(ctx context.Context, principal string, want []acl) error
 
 	// accepted remembers, per topic and config key, the value the
 	// broker last acknowledged an alter of. Some brokers accept a
