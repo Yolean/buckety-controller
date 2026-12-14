@@ -122,6 +122,72 @@ func TestAccessRevokedWhenNameNotAllowed(t *testing.T) {
 	}
 }
 
+// The Namespace is not in the cache (applied together with the
+// Buckety): the reconciler asks the API server, and grants or revokes
+// on its answer. A Namespace absent from both is an error that
+// neither grants nor revokes.
+func TestAccessNamespaceAbsentFromCache(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucketyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	liveWith := func(annotations map[string]string) client.Reader {
+		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: "new-ns", Annotations: annotations,
+		}}).Build()
+	}
+	for _, tc := range []struct {
+		name        string
+		live        client.Reader
+		wantErr     bool
+		wantGranted bool
+		wantRevoked bool
+	}{
+		{"allowed by the live Namespace", liveWith(map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: "shared-events."}), false, true, false},
+		{"denied by the live Namespace", liveWith(nil), false, false, true},
+		{"absent from the API server too", fake.NewClientBuilder().WithScheme(scheme).Build(), true, false, false},
+		{"no live reader", nil, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := metav1.Now()
+			bky := &bucketyv1.Buckety{
+				ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "new-ns"},
+				Spec:       bucketyv1.BucketySpec{Backend: "be"},
+				Status: bucketyv1.BucketyStatus{
+					Backend: "be", BackendResourceName: "shared-events.001",
+					Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "EnsuredOnBackend", LastTransitionTime: now}},
+				},
+			}
+			access := &bucketyv1.BucketyAccess{
+				ObjectMeta: metav1.ObjectMeta{Name: "reader", Namespace: "new-ns", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+				Spec:       bucketyv1.BucketyAccessSpec{BucketyRef: bucketyv1.BucketyRef{Name: "events"}, CredentialsSecretName: "reader-creds"},
+				Status:     bucketyv1.BucketyAccessStatus{Principal: "User:new-ns.reader", PrincipalRevocable: true},
+			}
+			// No Namespace object in the cache.
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bky, access).
+				WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).Build()
+			rec := &grantRecorder{principal: "User:new-ns.reader", data: map[string][]byte{"topic": []byte("shared-events.001")}}
+			r := &Reconciler{Client: cl, Scheme: scheme, Live: tc.live, Config: &config.Loaded{Backends: map[string]config.Backend{
+				"be": {Name: "be", Driver: rec, AllowedNamePrefixes: []string{"site-${namespace}."}},
+			}}}
+			_, err := r.Reconcile(ctx, reconcilerRequest("new-ns", "reader"))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
+			}
+			if granted := rec.req != nil; granted != tc.wantGranted {
+				t.Errorf("granted = %v, want %v", granted, tc.wantGranted)
+			}
+			if revoked := len(rec.revoked) > 0; revoked != tc.wantRevoked {
+				t.Errorf("revoked = %v, want %v", rec.revoked, tc.wantRevoked)
+			}
+		})
+	}
+}
+
 // liveNamespace is an API server view that has a newer Namespace
 // than the cache, and otherwise the same objects.
 type liveNamespace struct {
