@@ -167,11 +167,11 @@ func (r *Reconciler) exclusion(ctx context.Context, access *bucketyv1.BucketyAcc
 		return excludedNameNotAllowed, nil
 	}
 	if backend.RestrictsNames() {
-		var ns corev1.Namespace
-		if err := r.get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns); err != nil {
+		notAllowed, err := r.nameNotAllowed(ctx, backend, bky)
+		if err != nil {
 			return "", err
 		}
-		if backend.CheckName(bky.Status.BackendResourceName, bky.Namespace, ns.Annotations) != nil {
+		if notAllowed != nil {
 			return excludedNameNotAllowed, nil
 		}
 	}

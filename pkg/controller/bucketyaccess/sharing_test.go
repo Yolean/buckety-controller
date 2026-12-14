@@ -465,3 +465,51 @@ func TestSelectorAccessUnsupportedDriver(t *testing.T) {
 		t.Errorf("granted %v, status %+v", rec.req != nil, got.Status)
 	}
 }
+
+// A Namespace annotation that allows a Buckety's name, applied
+// together with the Buckety: the cache may not have it yet, and an
+// exclusion as NameNotAllowed is confirmed live, as for a bucketyRef
+// access, since nothing re-enqueues the access when the cache
+// catches up (an annotation is not a label change).
+func TestSelectorNameCheckConfirmedLive(t *testing.T) {
+	ctx := context.Background()
+	scheme := sharingScheme(t)
+	grant := map[string]string{"example.com/grant": "user-states"}
+	borrowed := readyTopic("site-g", "user-states", grant, shareWith(map[string]string{corev1.LabelMetadataName: "idp"}, bucketyv1.RoleWriter))
+	borrowed.Status.BackendResourceName = "site-a.user-states"
+	access := &bucketyv1.BucketyAccess{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-states", Namespace: "idp", UID: "uid-s", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+		Spec: bucketyv1.BucketyAccessSpec{
+			BucketySelector: &metav1.LabelSelector{MatchLabels: grant}, Backend: "be",
+			CredentialsSecretName: "user-states", Role: bucketyv1.RoleWriter,
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(ns("idp", nil), ns("site-g", nil), borrowed, access).
+		WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+		Build()
+	rec := &grantRecorder{principal: "User:idp.user-states", minted: true, data: map[string][]byte{"username": []byte("idp.user-states")}}
+	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
+		"be": {Name: "be", Driver: selectingRecorder{rec}, AllowedNamePrefixes: []string{"${namespace}."}},
+	}}}
+	r.Live = liveNamespace{Client: cl, ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: "site-g", Annotations: map[string]string{bucketyv1.AnnotationAllowedNamePrefixes: "site-a."},
+	}}}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("idp", "user-states")); err != nil {
+		t.Fatal(err)
+	}
+	got := getAccess(t, cl, "idp", "user-states")
+	if len(got.Status.Excluded) != 0 || len(got.Status.Grants) != 1 || got.Status.Grants[0].Resource != "site-a.user-states" {
+		t.Errorf("with the annotation live only: grants %+v, excluded %+v", got.Status.Grants, got.Status.Excluded)
+	}
+
+	// The API server agrees with the cache: excluded.
+	r.Live = cl
+	if _, err := r.Reconcile(ctx, reconcilerRequest("idp", "user-states")); err != nil {
+		t.Fatal(err)
+	}
+	got = getAccess(t, cl, "idp", "user-states")
+	if !slices.Equal(got.Status.Excluded, []bucketyv1.Exclusion{{Namespace: "site-g", Name: "user-states", Reason: "NameNotAllowed"}}) {
+		t.Errorf("without the annotation: excluded %+v", got.Status.Excluded)
+	}
+}
