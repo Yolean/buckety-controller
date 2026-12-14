@@ -303,7 +303,11 @@ an owner-ref to the `Buckety`. It is a real `BucketyAccess` for
 all reconciler purposes: appearing in
 `kubectl get bucketyaccess`, minting its Secret, contributing
 to `Buckety` deletion blocking. The label and owner-ref govern
-reclamation.
+reclamation. The label alone makes nothing implicit: an access is
+the Buckety's implicit access only in its namespace and with the
+Buckety as its controller owner-ref, and any other access carrying
+the label is validated, admitted and blocks deletion like an
+explicit one.
 
 Once any explicit `BucketyAccess` targets the same `Buckety`, the
 controller deletes the implicit one on the next reconcile. The
