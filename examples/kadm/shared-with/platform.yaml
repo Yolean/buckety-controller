@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-kadm.schema.json
+# A topic of the platform that tenant namespaces read with
+# credentials of their own.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: events
+spec:
+  backend: kafka
+  name: ${namespace}.events
+  parameters:
+    partitions: "1"
+  retentionPolicy: Delete
+  sharedWith:
+  - namespaceSelector:
+      matchLabels:
+        e2e.buckety.yolean.se/tenant: "true"
+    roles: [Reader]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-kadm.schema.json
+# One principal that writes every tenant's user-states topic whose
+# Buckety carries the label and shares with this namespace.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: user-states
+spec:
+  backend: kafka
+  bucketySelector:
+    matchLabels:
+      e2e.buckety.yolean.se/grant: user-states
+  credentialsSecretName: user-states
+  role: Writer

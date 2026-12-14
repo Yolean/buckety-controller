@@ -170,6 +170,16 @@ signal of misuse on its own. A principal with `WRITE` on no topic
 `CLUSTER_AUTHORIZATION_FAILED`. Transactional producers would need
 `WRITE` on a transactional id, which is not granted.
 
+**Accesses with `bucketySelector`** (SPEC.md, *Sharing across
+namespaces*) are one user, `<namespace>.<accessName>`, holding the
+role's topic ACLs above on every topic in `status.grants`, all
+literal, and the group grant once. Each pass aligns them to the
+current grants, so a topic whose Buckety stops sharing, loses its
+label or is deleted loses its ACLs at the next pass while the
+others and the credential stay; with no grants the user holds no
+topic ACL and still logs in. Two Bucketies on one topic give one
+set of ACLs. The Secret is the table below without `topic`.
+
 **consumerGroupPrefix** is the one access parameter. It must start
 with the access's namespace and a dot (`shop.orders-reader`), so
 one namespace's groups never overlap another's; `Reader` and
@@ -223,7 +233,7 @@ trusted within the per-access users.
 | Key | Value |
 | --- | --- |
 | `bootstrap` | `clientBootstrap`, else `seedBrokers` joined with commas |
-| `topic` | the topic name |
+| `topic` | the topic name (not with `bucketySelector`) |
 | `username` | `<namespace>.<accessName>` |
 | `password` | the SCRAM password |
 | `mechanism` | `SCRAM-SHA-512` |

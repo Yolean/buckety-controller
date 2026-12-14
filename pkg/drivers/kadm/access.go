@@ -29,7 +29,8 @@ import (
 //	Writer     topic WRITE, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ, if set
 //	ReadWrite  topic READ, WRITE, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ
 //
-// The topic ACLs are literal on the Buckety's topic. A Writer's
+// The topic ACLs are literal on the Buckety's topic, or with
+// bucketySelector on each granted topic. A Writer's
 // group grant is optional: producers that coordinate through group
 // membership (leader election, work assignment) need it, and without
 // topic READ it cannot consume or commit offsets for the topic. A namespace

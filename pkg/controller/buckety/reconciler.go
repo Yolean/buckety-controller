@@ -89,9 +89,9 @@ func (r *Reconciler) surface(bky, base *bucketyv1.Buckety, typ string, st metav1
 // 5 minutes at the production cadence).
 //
 // With a backend that sets allowedNamePrefixes, an annotation change
-// on a Namespace re-checks its Bucketies at once (nameAllowed);
-// without one the controller neither watches nor reads Namespaces,
-// and needs no RBAC for them.
+// on a Namespace re-checks its Bucketies at once (nameAllowed). The
+// BucketyAccess controller watches Namespaces for their labels
+// whatever the backends, for sharedWith.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&bucketyv1.Buckety{}).
