@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -159,7 +160,25 @@ func TestAccessValidatedByItsDriver(t *testing.T) {
 	// earlier rules: left to the reconciler.
 	implicit := access("site-a", "ops-default", "ops", bucketyv1.RoleReadWrite, nil)
 	implicit.Labels = map[string]string{bucketyv1.LabelImplicit: "true"}
+	implicit.OwnerReferences = []metav1.OwnerReference{ownedBy("ops")}
 	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create, implicit, nil))
+	// The label alone is anyone's to set: without the controller
+	// reference to its Buckety the access is validated.
+	labelOnly := implicit.DeepCopy()
+	labelOnly.OwnerReferences = nil
+	wantDenied(t, review(t, v, "BucketyAccess", admissionv1.Create, labelOnly, nil), "consumerGroupPrefix is required")
+	otherOwner := implicit.DeepCopy()
+	otherOwner.OwnerReferences = []metav1.OwnerReference{ownedBy("other")}
+	wantDenied(t, review(t, v, "BucketyAccess", admissionv1.Create, otherOwner, nil), "consumerGroupPrefix is required")
+}
+
+// ownedBy is the controller reference the Buckety controller sets on
+// an implicit access.
+func ownedBy(bky string) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: bucketyv1.GroupVersion.String(), Kind: "Buckety", Name: bky, UID: "u1",
+		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
+	}
 }
 
 func TestDefaultAccessValidated(t *testing.T) {

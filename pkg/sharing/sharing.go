@@ -7,6 +7,7 @@ package sharing
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,6 +43,39 @@ func Selects(a *bucketyv1.BucketyAccess) bool {
 // it holds.
 func Refers(a *bucketyv1.BucketyAccess, bky *bucketyv1.Buckety) bool {
 	return !Selects(a) && a.Spec.BucketyRef.Name == bky.Name && RefNamespace(a) == bky.Namespace
+}
+
+// ImplicitOf reports whether a is bky's implicit access (from
+// spec.defaultAccess): labelled so, in bky's namespace, naming bky
+// and controlled by it. The label alone proves nothing, since anyone
+// who can write a BucketyAccess can set it.
+func ImplicitOf(a *bucketyv1.BucketyAccess, bky *bucketyv1.Buckety) bool {
+	return a.Labels[bucketyv1.LabelImplicit] == "true" &&
+		a.Namespace == bky.Namespace && Refers(a, bky) &&
+		metav1.IsControlledBy(a, bky)
+}
+
+// ClaimsImplicit reports whether a carries the shape of an implicit
+// access, as admission can see it without its Buckety's UID: the
+// label, a bucketyRef in its own namespace, and a controller
+// reference to a Buckety of that name.
+func ClaimsImplicit(a *bucketyv1.BucketyAccess) bool {
+	if a.Labels[bucketyv1.LabelImplicit] != "true" || Selects(a) || RefNamespace(a) != a.Namespace {
+		return false
+	}
+	c := metav1.GetControllerOf(a)
+	return c != nil && c.Kind == "Buckety" && c.Name == a.Spec.BucketyRef.Name &&
+		strings.HasPrefix(c.APIVersion, bucketyv1.GroupName+"/")
+}
+
+// Excluded reports whether status.excluded of a lists bky.
+func Excluded(a *bucketyv1.BucketyAccess, namespace, name string) bool {
+	for _, e := range a.Status.Excluded {
+		if e.Namespace == namespace && e.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Granted reports whether status.grants of a lists bky.

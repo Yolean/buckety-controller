@@ -11,7 +11,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
@@ -141,5 +144,98 @@ func TestImplicitAccessKeptBesideForeignAccess(t *testing.T) {
 	}
 	if implicit.Labels[bucketyv1.LabelImplicit] != "true" || !strings.HasPrefix(implicit.Spec.CredentialsSecretName, "events-topic") {
 		t.Errorf("implicit access %+v", implicit)
+	}
+}
+
+// The implicit label is anyone's to set. An access carrying it that
+// is not the Buckety's own (in its namespace, controlled by it)
+// blocks deletion like any other access and is not deleted by the
+// Buckety's teardown; the Buckety's own implicit access is, once
+// nothing else blocks.
+func TestImplicitLabelDoesNotUnblockDelete(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucketyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bky := &bucketyv1.Buckety{
+		ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "platform", UID: "uid-b", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+		Spec:       bucketyv1.BucketySpec{Backend: "be", RetentionPolicy: bucketyv1.RetentionRetain},
+	}
+	labelled := func(ns, name string) *bucketyv1.BucketyAccess {
+		a := &bucketyv1.BucketyAccess{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: ns,
+				Labels:     map[string]string{bucketyv1.LabelImplicit: "true"},
+				Finalizers: []string{bucketyv1.FinalizerCleanup},
+			},
+			Spec: bucketyv1.BucketyAccessSpec{
+				BucketyRef:            bucketyv1.BucketyRef{Name: "events", Namespace: "platform"},
+				CredentialsSecretName: name,
+			},
+		}
+		return a
+	}
+	foreign := labelled("site-a", "events")
+	foreign.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: bucketyv1.GroupVersion.String(), Kind: "Buckety", Name: "events", UID: "uid-b", Controller: ptr.To(true),
+	}}
+	unowned := labelled("platform", "events-copy")
+	unowned.Spec.BucketyRef.Namespace = ""
+	own := labelled("platform", "events")
+	own.Spec.BucketyRef.Namespace = ""
+	if err := controllerutil.SetControllerReference(bky, own, scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(bky, foreign, unowned, own).
+		WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+		Build()
+	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{}}}
+	if err := cl.Delete(ctx, bky); err != nil {
+		t.Fatal(err)
+	}
+	key := types.NamespacedName{Namespace: "platform", Name: "events"}
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	var got bucketyv1.Buckety
+	if err := cl.Get(ctx, key, &got); err != nil {
+		t.Fatalf("released with labelled accesses that are not its own: %v", err)
+	}
+	c := meta.FindStatusCondition(got.Status.Conditions, "BlockedByAccesses")
+	if c == nil || !strings.Contains(c.Message, "site-a/events") || !strings.Contains(c.Message, "events-copy") {
+		t.Errorf("BlockedByAccesses %+v", c)
+	}
+	for _, a := range []*bucketyv1.BucketyAccess{foreign, unowned} {
+		var acc bucketyv1.BucketyAccess
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(a), &acc); err != nil || !acc.DeletionTimestamp.IsZero() {
+			t.Errorf("%s/%s deleted by the Buckety's teardown: %v", a.Namespace, a.Name, err)
+		}
+	}
+
+	// Once they are gone, the teardown deletes its own implicit
+	// access.
+	for _, a := range []*bucketyv1.BucketyAccess{foreign, unowned} {
+		if err := cl.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
+			t.Fatal(err)
+		}
+		a.Finalizers = nil
+		if err := cl.Update(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := cl.Delete(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	var acc bucketyv1.BucketyAccess
+	if err := cl.Get(ctx, client.ObjectKeyFromObject(own), &acc); err != nil || acc.DeletionTimestamp.IsZero() {
+		t.Errorf("own implicit access not deleted: %v", err)
 	}
 }

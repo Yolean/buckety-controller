@@ -67,6 +67,16 @@ func TestCrossNamespaceRefAdmittedBySharedWith(t *testing.T) {
 	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create, later, nil))
 }
 
+// The implicit label and a controller reference do not let an access
+// in another namespace past sharedWith.
+func TestImplicitLabelNoBypass(t *testing.T) {
+	v := scopedValidator(t, sharedTopic(), labelledNamespace("site-b", nil))
+	a := crossAccess("site-b", "events", bucketyv1.RoleReader, map[string]string{"consumerGroupPrefix": "site-b.events"})
+	a.Labels = map[string]string{bucketyv1.LabelImplicit: "true"}
+	a.OwnerReferences = []metav1.OwnerReference{ownedBy("events")}
+	wantDenied(t, review(t, v, "BucketyAccess", admissionv1.Create, a, nil), "does not share")
+}
+
 // A sharedWith entry or a namespace label applied together with the
 // access: the cache denies, the API server admits.
 func TestCrossNamespaceRefConfirmedLive(t *testing.T) {

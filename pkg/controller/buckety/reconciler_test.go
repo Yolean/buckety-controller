@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
@@ -93,7 +94,7 @@ func TestDeleteWaitsForImplicitAccessRevocation(t *testing.T) {
 	ctx := context.Background()
 	bky := &bucketyv1.Buckety{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "orders", Namespace: "t1",
+			Name: "orders", Namespace: "t1", UID: "orders-uid",
 			Finalizers: []string{bucketyv1.FinalizerCleanup},
 		},
 		Spec: bucketyv1.BucketySpec{Backend: "be", RetentionPolicy: bucketyv1.RetentionRetain},
@@ -108,6 +109,9 @@ func TestDeleteWaitsForImplicitAccessRevocation(t *testing.T) {
 			BucketyRef:            bucketyv1.BucketyRef{Name: "orders"},
 			CredentialsSecretName: "orders-bucket",
 		},
+	}
+	if err := controllerutil.SetControllerReference(bky, implicit, scheme); err != nil {
+		t.Fatal(err)
 	}
 	cl := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(bky, implicit).

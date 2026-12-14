@@ -482,7 +482,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, bky *bucketyv1.Buckety
 		if !sharing.Refers(a, bky) {
 			continue
 		}
-		if a.Labels[bucketyv1.LabelImplicit] == "true" {
+		if sharing.ImplicitOf(a, bky) {
 			// Implicit access is GC'd via owner-ref; not a blocker.
 			continue
 		}
@@ -517,7 +517,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, bky *bucketyv1.Buckety
 	// finalizer (which performs the revocation) to finish.
 	for i := range accesses.Items {
 		a := &accesses.Items[i]
-		if !sharing.Refers(a, bky) || a.Namespace != bky.Namespace || a.Labels[bucketyv1.LabelImplicit] != "true" {
+		if !sharing.ImplicitOf(a, bky) {
 			continue
 		}
 		if a.DeletionTimestamp.IsZero() {
@@ -652,12 +652,13 @@ func (r *Reconciler) reconcileImplicitAccess(ctx context.Context, bky *bucketyv1
 	// is not its owner's migration.
 	var implicit *bucketyv1.BucketyAccess
 	var explicitExists bool
-	for i, a := range accesses.Items {
-		if !sharing.Refers(&accesses.Items[i], bky) {
+	for i := range accesses.Items {
+		a := &accesses.Items[i]
+		if !sharing.Refers(a, bky) {
 			continue
 		}
-		if a.Labels[bucketyv1.LabelImplicit] == "true" {
-			implicit = &accesses.Items[i]
+		if sharing.ImplicitOf(a, bky) {
+			implicit = a
 			continue
 		}
 		explicitExists = true
