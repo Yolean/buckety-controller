@@ -1223,9 +1223,10 @@ deletion more conservative.
   backend renames do not wedge access teardown.
 - `Buckety` deletion blocks on (a) all referencing
   `BucketyAccess` being gone, in any namespace (accesses with
-  `bucketySelector` do not block, see *Sharing across namespaces*) — controller does NOT cascade-delete
-  them; it surfaces a `BlockedByAccesses` condition with the
-  offending names — and (b) `DeleteBuckety` succeeding if
+  `bucketySelector` do not block, see *Sharing across namespaces*);
+  the controller does NOT cascade-delete them: it surfaces a
+  `BlockedByAccesses` condition with the offending names; and (b)
+  `DeleteBuckety` succeeding if
   `retentionPolicy == Delete` and `status.provenance` is
   `Created` (adopted resources are always retained, see
   *Adoption*).
