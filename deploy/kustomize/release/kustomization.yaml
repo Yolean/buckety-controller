@@ -7,7 +7,7 @@ kind: Kustomization
 resources:
 - ../base
 images:
-- digest: sha256:0b44a890c025c4b5604b9aa137e13bb7097616b70ddea4af1cc4f6fc693716aa
+- digest: sha256:b75d292612112e2534ead753d5dd46b0dc20a0853c7ed2c8a9dba1db158b99e8
   name: ghcr.io/yolean/buckety-controller
   newName: ghcr.io/yolean/buckety-controller
-  newTag: 20261214T090703Z
+  newTag: 20261214T184424Z
