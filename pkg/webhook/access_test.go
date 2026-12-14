@@ -220,3 +220,40 @@ func TestAppliedTogether(t *testing.T) {
 	wantAllowed(t, review(t, v, "BucketyAccess", admissionv1.Create,
 		access("site-a", "reader", "ops", bucketyv1.RoleReader, nil), nil))
 }
+
+// sliceReader is a client.Reader that is not comparable.
+type sliceReader struct {
+	client.Reader
+	_ []int
+}
+
+// A Namespace absent from every reader is an error, never an
+// allowed name, whether Live is a separate reader, the same reader as
+// Reader, or one that cannot be compared with ==.
+func TestNamespaceAbsentFromEveryReader(t *testing.T) {
+	empty := scopedValidator(t).Reader
+	req := func(v *Validator) admission.Response {
+		return review(t, v, "Buckety", admissionv1.Create, topic("site-new", "x", "site-site-new.x"), nil)
+	}
+
+	v := scopedValidator(t)
+	v.Live = scopedValidator(t).Reader
+	wantDenied(t, req(v), `read Namespace for its allowed name prefixes "site-new"`)
+
+	v = scopedValidator(t)
+	v.Live = v.Reader
+	wantDenied(t, req(v), `read Namespace for its allowed name prefixes "site-new"`)
+
+	v = scopedValidator(t)
+	v.Reader, v.Live = sliceReader{Reader: empty}, sliceReader{Reader: empty}
+	wantDenied(t, req(v), `read Namespace for its allowed name prefixes "site-new"`)
+
+	v = scopedValidator(t)
+	v.Live = nil
+	wantDenied(t, req(v), `read Namespace for its allowed name prefixes "site-new"`)
+
+	// The same reader holding the Namespace answers from it.
+	v = scopedValidator(t, namespace("site-new", ""))
+	v.Live = v.Reader
+	wantAllowed(t, req(v))
+}

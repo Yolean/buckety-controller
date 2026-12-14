@@ -312,13 +312,15 @@ func (v *Validator) checkName(ctx context.Context, backend config.Backend, name,
 		return fmt.Errorf("%w %q: no reader", errReadNamespace, namespace)
 	}
 	var denied error
-	for _, rd := range []client.Reader{v.Reader, v.Live} {
+	for i, rd := range []client.Reader{v.Reader, v.Live} {
 		if rd == nil {
 			break
 		}
 		var ns corev1.Namespace
 		err := rd.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
-		if apierrors.IsNotFound(err) && rd == v.Reader && v.Live != nil {
+		// Only the first reader's miss falls through, and then only
+		// to a Live; a Namespace absent from every reader is an error.
+		if apierrors.IsNotFound(err) && i == 0 && v.Live != nil {
 			continue
 		}
 		if err != nil {
