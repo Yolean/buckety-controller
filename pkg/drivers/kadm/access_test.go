@@ -182,6 +182,40 @@ func TestWantTopicsACLs(t *testing.T) {
 	}
 }
 
+// Alignment keeps an operator's DENY whatever the grant holds, an
+// empty one included (a selector access with no grants); only
+// revocation deletes it.
+func TestPlanACLsKeepsDenyUnlessRevoking(t *testing.T) {
+	deny := describedACL{
+		acl:  acl{kmsg.ACLResourceTypeTopic, "a.t", kmsg.ACLResourcePatternTypeLiteral, kmsg.ACLOperationWrite},
+		host: "*", permission: kmsg.ACLPermissionTypeDeny,
+	}
+	stale := describedACL{
+		acl:  acl{kmsg.ACLResourceTypeTopic, "b.t", kmsg.ACLResourcePatternTypeLiteral, kmsg.ACLOperationWrite},
+		host: "*", permission: kmsg.ACLPermissionTypeAllow, exact: true,
+	}
+	have := []describedACL{deny, stale}
+	for name, want := range map[string][]acl{
+		"zero topics":  wantTopicsACLs(nil, "Writer", ""),
+		"nil want":     nil,
+		"other topics": wantTopicsACLs([]string{"a.t"}, "Writer", ""),
+	} {
+		_, extra := planACLs(have, want, false)
+		for _, e := range extra {
+			if e.permission == kmsg.ACLPermissionTypeDeny {
+				t.Errorf("%s: the DENY would be deleted", name)
+			}
+		}
+		if len(extra) != 1 || extra[0].name != "b.t" {
+			t.Errorf("%s: deletes %v, want the stale ALLOW only", name, describedStrings(extra))
+		}
+	}
+	missing, extra := planACLs(have, wantTopicsACLs([]string{"a.t"}, "Writer", ""), true)
+	if len(missing) != 0 || len(extra) != 2 {
+		t.Errorf("revoke: creates %v, deletes %v; want nothing created and both deleted", aclStrings(missing), describedStrings(extra))
+	}
+}
+
 func TestUserName(t *testing.T) {
 	if u, err := userName("site-a", "notifications"); err != nil || u != "site-a.notifications" {
 		t.Errorf("userName = %q, %v", u, err)

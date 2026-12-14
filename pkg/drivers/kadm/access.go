@@ -219,7 +219,7 @@ func (d *Driver) RevokeAccess(ctx context.Context, principal string) error {
 	if !ok || !userRE.MatchString(user) || d.isAdmin(user) {
 		return fmt.Errorf("kadm: refusing to revoke principal %q: the driver mints only User:<namespace>.<accessName>", principal)
 	}
-	if err := d.alignACLs(ctx, principal, nil); err != nil {
+	if err := d.revokeACLs(ctx, principal); err != nil {
 		return err
 	}
 	if err := d.deleteCredential(ctx, user); err != nil {
@@ -453,35 +453,24 @@ func sortACLs(s []acl) {
 // alignACLs makes principal's ALLOW ACLs exactly want: missing ones
 // are created and every other ALLOW naming the principal is deleted,
 // whatever wrote it. DENY entries are left alone, so an operator can
-// quarantine an access without the next pass undoing it; want nil
-// (revocation) deletes them too.
+// quarantine an access without the next pass undoing it, whatever
+// want holds, none included (an access with bucketySelector and no
+// grants).
 func (d *Driver) alignACLs(ctx context.Context, principal string, want []acl) error {
+	return d.applyACLs(ctx, principal, want, false)
+}
+
+// revokeACLs deletes every ACL naming principal, DENY entries too.
+func (d *Driver) revokeACLs(ctx context.Context, principal string) error {
+	return d.applyACLs(ctx, principal, nil, true)
+}
+
+func (d *Driver) applyACLs(ctx context.Context, principal string, want []acl, revoke bool) error {
 	have, err := d.describeACLs(ctx, principal)
 	if err != nil {
 		return err
 	}
-	wanted := map[acl]bool{}
-	for _, a := range want {
-		wanted[a] = true
-	}
-	held := map[acl]bool{}
-	var extraACLs []describedACL
-	for _, a := range have {
-		if a.exact && wanted[a.acl] {
-			held[a.acl] = true
-			continue
-		}
-		if a.permission == kmsg.ACLPermissionTypeDeny && want != nil {
-			continue
-		}
-		extraACLs = append(extraACLs, a)
-	}
-	var missing []acl
-	for _, a := range want {
-		if !held[a] {
-			missing = append(missing, a)
-		}
-	}
+	missing, extraACLs := planACLs(have, want, revoke)
 	log := logr.FromContextOrDiscard(ctx)
 	if len(missing) > 0 {
 		if err := d.createACLs(ctx, principal, missing); err != nil {
@@ -496,6 +485,36 @@ func (d *Driver) alignACLs(ctx context.Context, principal string, want []acl) er
 		log.Info("kadm: ACLs deleted", "principal", principal, "acls", describedStrings(extraACLs))
 	}
 	return nil
+}
+
+// planACLs compares the ACLs the broker holds for a principal with
+// want: which to create and which to delete. DENY entries are deleted
+// only when revoke.
+func planACLs(have []describedACL, want []acl, revoke bool) (missing []acl, extra []describedACL) {
+	wanted := map[acl]bool{}
+	for _, a := range want {
+		wanted[a] = true
+	}
+	held := map[acl]bool{}
+	for _, a := range have {
+		if !revoke && a.exact && wanted[a.acl] {
+			held[a.acl] = true
+			continue
+		}
+		if !revoke && a.permission == kmsg.ACLPermissionTypeDeny {
+			continue
+		}
+		extra = append(extra, a)
+	}
+	if revoke {
+		return nil, extra
+	}
+	for _, a := range want {
+		if !held[a] {
+			missing = append(missing, a)
+		}
+	}
+	return missing, extra
 }
 
 // describedACL is an ACL the broker holds for the principal. exact

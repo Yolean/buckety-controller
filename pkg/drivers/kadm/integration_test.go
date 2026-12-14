@@ -396,10 +396,20 @@ func TestIntegration(t *testing.T) {
 		}
 
 		// Nothing matches: no topic ACLs, and the credential still
-		// logs in, for the client to keep running until one does.
+		// logs in, for the client to keep running until one does. An
+		// operator's DENY (quarantine) stays; revocation deletes it.
+		deny := kmsg.NewCreateACLsRequestCreation()
+		deny.ResourceType, deny.ResourceName, deny.ResourcePatternType = kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral
+		deny.Principal, deny.Host, deny.Operation, deny.PermissionType = res.Principal, "*", kmsg.ACLOperationWrite, kmsg.ACLPermissionTypeDeny
+		dreq := kmsg.NewPtrCreateACLsRequest()
+		dreq.Creations = append(dreq.Creations, deny)
+		if dresp, err := dreq.RequestWith(ctx, d.kclient); err != nil || dresp.Results[0].ErrorCode != 0 {
+			t.Fatalf("create DENY: %v %+v", err, dresp)
+		}
 		sel(nil, res.SecretData)
-		if got := aclsOf(t, d, res.Principal); len(got) != 0 {
-			t.Errorf("ACLs with no topics: %v", got)
+		denyLeft := fmt.Sprintf("WRITE TOPIC:LITERAL:%s (DENY from *)", topic)
+		if got := aclsOf(t, d, res.Principal); !slices.Equal(got, []string{denyLeft}) {
+			t.Errorf("ACLs with no topics: %v, want only the DENY %q", got, denyLeft)
 		}
 		// An idempotent producer with WRITE on no topic is refused at
 		// InitProducerId, before the topic (KIP-679).
@@ -416,6 +426,9 @@ func TestIntegration(t *testing.T) {
 
 		if err := d.RevokeAccess(ctx, res.Principal); err != nil {
 			t.Fatal(err)
+		}
+		if got := aclsOf(t, d, res.Principal); len(got) != 0 {
+			t.Errorf("ACLs left after revoking the selector access: %v", got)
 		}
 		delete(principals, "selector")
 		eventually(t, "login refused after revoking the selector access", func() error { return refusedLogin(ctx, clientFor(t, res.SecretData)) })
