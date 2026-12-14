@@ -208,6 +208,39 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, bkyErr
 	}
 
+	// A Buckety whose name its namespace may no longer use (the
+	// annotation that allowed it was withdrawn) keeps its backend
+	// resource, but no access to it: the principal is revoked and
+	// forgotten, and the Secret stays, so that the grant resumes with
+	// the same credential if the name is allowed again. Checked
+	// before the Ready wait, since such a Buckety is not Ready.
+	if bky.Status.BackendResourceName != "" {
+		if backend, ok := r.Config.Lookup(bky.Status.Backend); ok && backend.RestrictsNames() {
+			// Revocation is confirmed by a live read: the cache may not
+			// have the annotation that allows the name yet.
+			var notAllowed error
+			for i, rd := range []client.Reader{r.Client, r.Live} {
+				if rd == nil {
+					break
+				}
+				var ns corev1.Namespace
+				err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns)
+				if apierrors.IsNotFound(err) && i == 0 && r.Live != nil {
+					continue
+				}
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				if notAllowed = backend.CheckName(bky.Status.BackendResourceName, access.Namespace, ns.Annotations); notAllowed == nil {
+					break
+				}
+			}
+			if notAllowed != nil {
+				return r.revokeNotAllowed(ctx, &access, baseAccess, backend, notAllowed)
+			}
+		}
+	}
+
 	// Buckety must be Ready and have its backend resource name
 	// stamped before we can mint a Secret.
 	if bky.Status.BackendResourceName == "" || !isReady(&bky) {
@@ -226,11 +259,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
 	}
 
-	// Parameter validation, also done at admission when the webhook
-	// runs; admission additionally cannot resolve the driver when
-	// the Buckety does not exist yet, so this is the authoritative
-	// check for BucketyAccess parameters.
-	if err := backend.Driver.ValidateAccessParameters(access.Spec.Parameters); err != nil {
+	// Access validation, also done at admission when the webhook
+	// runs and the Buckety exists; admission cannot resolve the
+	// driver when the Buckety does not exist yet, so this is the
+	// authoritative check for BucketyAccess parameters.
+	if err := registry.ValidateAccess(backend.Driver, registry.AccessRequest{
+		Namespace:  access.Namespace,
+		Name:       access.Name,
+		Role:       string(access.Spec.Role),
+		Parameters: access.Spec.Parameters,
+	}); err != nil {
 		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "InvalidParameters", err.Error(), corev1.EventTypeWarning)
 		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
 	}
@@ -386,6 +424,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	status.Set(&access.Status.Conditions, "Ready", metav1.ConditionTrue, "SecretMinted", "", access.Generation)
 	access.Status.ObservedGeneration = access.Generation
 	if err := r.patchStatus(ctx, &access, baseAccess); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
+}
+
+// revokeNotAllowed revokes the access's principal because its
+// Buckety's name is outside the namespace's allowed prefixes.
+func (r *Reconciler) revokeNotAllowed(ctx context.Context, access, base *bucketyv1.BucketyAccess, backend config.Backend, notAllowed error) (ctrl.Result, error) {
+	if p := access.Status.Principal; p != "" {
+		if err := backend.Driver.RevokeAccess(ctx, p); err != nil {
+			r.surface(access, base, "Ready", metav1.ConditionFalse, "RevokeFailed", err.Error(), corev1.EventTypeWarning)
+			_ = r.patchStatus(ctx, access, base)
+			return ctrl.Result{}, err
+		}
+		log.FromContext(ctx).Info("principal revoked: the Buckety's name is not allowed in its namespace", "principal", p, "reason", notAllowed.Error())
+		access.Status.Principal = ""
+		access.Status.PrincipalRevocable = false
+	}
+	r.surface(access, base, "Ready", metav1.ConditionFalse, "NameNotAllowed",
+		fmt.Sprintf("access revoked: the Buckety's name %v", notAllowed), corev1.EventTypeWarning)
+	if err := r.patchStatus(ctx, access, base); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil

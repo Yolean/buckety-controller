@@ -15,8 +15,9 @@ The admission webhook refuses:
 - a `Buckety` whose resolved name lacks the backend's `namePrefix`.
 
 `BucketyAccess` parameters (the mysql driver accepts none) are
-refused by the reconciler: `Ready=False`, reason
-`InvalidParameters`, no Secret.
+refused by admission when the `Buckety` exists. An access admitted
+before its `Buckety` is refused by the reconciler: `Ready=False`,
+reason `InvalidParameters`, no Secret.
 
 The database keeps the character set and collation it was created
 with throughout.

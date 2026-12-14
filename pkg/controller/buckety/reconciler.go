@@ -18,10 +18,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1 "k8s.io/api/core/v1"
@@ -84,11 +86,87 @@ func (r *Reconciler) surface(bky, base *bucketyv1.Buckety, typ string, st metav1
 // only cover the implicit access, leaving implicit-access
 // reclamation and deletion-unblock to the periodic requeue (up to
 // 5 minutes at the production cadence).
+//
+// With a backend that sets allowedNamePrefixes, an annotation change
+// on a Namespace re-checks its Bucketies at once (nameAllowed);
+// without one the controller neither watches nor reads Namespaces,
+// and needs no RBAC for them.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&bucketyv1.Buckety{}).
-		Watches(&bucketyv1.BucketyAccess{}, handler.EnqueueRequestsFromMapFunc(r.accessToBuckety)).
-		Complete(r)
+		Watches(&bucketyv1.BucketyAccess{}, handler.EnqueueRequestsFromMapFunc(r.accessToBuckety))
+	if r.Config.RestrictsNames() {
+		b = b.Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.namespaceToBucketies),
+			builder.WithPredicates(predicate.AnnotationChangedPredicate{}))
+	}
+	return b.Complete(r)
+}
+
+// namespaceToBucketies maps a Namespace event to every Buckety in
+// it.
+func (r *Reconciler) namespaceToBucketies(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &bucketyv1.BucketyList{}
+	if err := r.List(ctx, list, client.InNamespace(obj.GetName())); err != nil {
+		return nil
+	}
+	out := make([]reconcile.Request, 0, len(list.Items))
+	for _, b := range list.Items {
+		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: b.Namespace, Name: b.Name}})
+	}
+	return out
+}
+
+// nameAllowed checks name, resolved for bky, against the prefixes
+// bky's namespace may use on backend (config.Backend.CheckName). The
+// first error is the reason it is not allowed; the second a failure
+// to read the Namespace. The cache answers an allowed name; a denial
+// or a Namespace the cache lacks is confirmed by a live read, since
+// an annotation applied together with the Buckety may not have
+// reached the cache yet. live reads only from the API server, for
+// decisions that cannot be undone.
+func (r *Reconciler) nameAllowed(ctx context.Context, backend config.Backend, bky *bucketyv1.Buckety, name string, live bool) (notAllowed, readErr error) {
+	if !backend.RestrictsNames() {
+		return nil, nil
+	}
+	readers := []client.Reader{r.Client, r.Live}
+	if live {
+		readers = []client.Reader{r.liveReader()}
+	}
+	for i, rd := range readers {
+		if rd == nil {
+			break
+		}
+		var ns corev1.Namespace
+		err := rd.Get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns)
+		if apierrors.IsNotFound(err) && i+1 < len(readers) && readers[i+1] != nil {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read Namespace %q for its allowed name prefixes: %w", bky.Namespace, err)
+		}
+		if notAllowed = backend.CheckName(name, bky.Namespace, ns.Annotations); notAllowed == nil {
+			return nil, nil
+		}
+	}
+	return notAllowed, nil
+}
+
+// surfaceNameNotAllowed pauses a Buckety whose name is outside its
+// namespace's prefixes. Nothing is done to the backend resource; the
+// access reconciler revokes the Buckety's accesses.
+func (r *Reconciler) surfaceNameNotAllowed(ctx context.Context, bky, base *bucketyv1.Buckety, err error) (ctrl.Result, error) {
+	msg := fmt.Sprintf("spec.name resolves to %v; the backend resource is kept and its accesses are revoked", err)
+	status.Event(r.Recorder, bky, base.Status.Conditions, "NameNotAllowed", metav1.ConditionTrue, "OutsideAllowedPrefixes",
+		corev1.EventTypeWarning, "NameNotAllowed", msg)
+	status.Set(&bky.Status.Conditions, "NameNotAllowed", metav1.ConditionTrue, "OutsideAllowedPrefixes", msg, bky.Generation)
+	status.Set(&bky.Status.Conditions, "Ready", metav1.ConditionFalse, "NameNotAllowed", "reconcile paused", bky.Generation)
+	status.Set(&bky.Status.Conditions, "Reconciling", metav1.ConditionFalse, "NameNotAllowed", "namespace annotation or spec change required", bky.Generation)
+	if perr := r.patchStatus(ctx, bky, base); perr != nil {
+		return ctrl.Result{}, perr
+	}
+	// The Namespace watch brings the annotation back; the periodic
+	// pass covers a missed event.
+	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
 }
 
 // accessToBuckety maps a BucketyAccess event to a reconcile request
@@ -196,6 +274,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := backend.Driver.ValidateResourceName(resolved); err != nil {
 			return r.surfaceCondition(ctx, &bky, baseBky, "Ready", metav1.ConditionFalse, "NameInvalid", err.Error())
 		}
+		// Also checked at admission; here for webhook-disabled
+		// deployments and an annotation withdrawn since.
+		notAllowed, err := r.nameAllowed(ctx, backend, &bky, resolved, false)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if notAllowed != nil {
+			return r.surfaceNameNotAllowed(ctx, &bky, baseBky, notAllowed)
+		}
+		// Cleared here, not only after stamping: a refused adoption
+		// or a failed inspection patches status before that.
+		meta.RemoveStatusCondition(&bky.Status.Conditions, "NameNotAllowed")
 		// Adoption gate (SPEC §Adoption): before claiming the name,
 		// find out whether the backend resource already exists and
 		// whether it holds content. The decision freezes into
@@ -274,6 +364,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	bky.Status.DriverBuildVersion = backend.Driver.Version()
 	meta.RemoveStatusCondition(&bky.Status.Conditions, "DriverVersionIncompatible")
 	meta.RemoveStatusCondition(&bky.Status.Conditions, "BackendUnavailable")
+
+	// The name was allowed when it was frozen, but the namespace
+	// annotation that allowed it can be withdrawn: every pass checks.
+	notAllowed, err := r.nameAllowed(ctx, backend, &bky, bky.Status.BackendResourceName, false)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if notAllowed != nil {
+		return r.surfaceNameNotAllowed(ctx, &bky, baseBky, notAllowed)
+	}
+	meta.RemoveStatusCondition(&bky.Status.Conditions, "NameNotAllowed")
 
 	// Parameter validation, also done at admission when the webhook
 	// runs. Platforms without cert-manager run --enable-webhook=false
@@ -439,6 +540,24 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, bky *bucketyv1.Buckety
 		}
 		controllerutil.RemoveFinalizer(bky, bucketyv1.FinalizerCleanup)
 		return ctrl.Result{}, r.Update(ctx, bky)
+	}
+
+	// Nor is a resource whose name the namespace may no longer use:
+	// such a Buckety only keeps its resource. Live read: a withdrawal
+	// the cache has not seen must not let the deletion through.
+	if bky.Spec.RetentionPolicy == bucketyv1.RetentionDelete && bky.Status.BackendResourceName != "" && unavailableReason == "" {
+		notAllowed, err := r.nameAllowed(ctx, backend, bky, bky.Status.BackendResourceName, true)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if notAllowed != nil {
+			if r.Recorder != nil {
+				r.Recorder.Event(bky, corev1.EventTypeNormal, "RetainedOnDelete",
+					fmt.Sprintf("backend resource %q retained despite retentionPolicy=Delete: %v", bky.Status.BackendResourceName, notAllowed))
+			}
+			controllerutil.RemoveFinalizer(bky, bucketyv1.FinalizerCleanup)
+			return ctrl.Result{}, r.Update(ctx, bky)
+		}
 	}
 
 	// retentionPolicy=Delete blocks on DeleteBuckety succeeding

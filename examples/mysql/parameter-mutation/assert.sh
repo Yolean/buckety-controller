@@ -47,9 +47,10 @@ metadata:
 spec:
   backend: mysql
 YAML
-# BucketyAccess parameters are checked by the reconciler, which can
-# resolve the driver (admission may run before the Buckety exists).
-kc apply -f - <<'YAML'
+# BucketyAccess parameters: admission validates them through the
+# Buckety's driver when the Buckety is in the cache, and the reconciler
+# again before every grant, which covers an access admitted first.
+expect_refused "access parameters on an existing Buckety" "accepts no BucketyAccess parameters" kc apply -f - <<'YAML'
 apiVersion: buckety.yolean.se/v1alpha1
 kind: BucketyAccess
 metadata:
@@ -61,11 +62,35 @@ spec:
   parameters:
     host: "%"
 YAML
-wait_ready_reason bucketyaccess/shape-params InvalidParameters 60
-if kc get secret/shape-params >/dev/null 2>&1; then
+kc apply -f - <<'YAML'
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: later-params
+spec:
+  bucketyRef:
+    name: later
+  credentialsSecretName: later-params
+  parameters:
+    host: "%"
+YAML
+kc apply -f - <<'YAML'
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: later
+spec:
+  backend: mysql
+  name: "b_${namespace}_${name}"
+  retentionPolicy: Delete
+YAML
+wait_ready buckety/later 120s
+wait_ready_reason bucketyaccess/later-params InvalidParameters 60
+if kc get secret/later-params >/dev/null 2>&1; then
   fail "a Secret was minted for an access with parameters"
 fi
-kc delete bucketyaccess/shape-params --wait=true --timeout=60s
+kc delete bucketyaccess/later-params --wait=true --timeout=60s
+kc delete buckety/later --wait=true --timeout=60s
 
 # Nothing was changed on the server by the refused updates.
 [[ "$(mysql_root "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$db'")" == utf8mb4 ]] \

@@ -6,44 +6,17 @@ import (
 	"testing"
 )
 
+// The password policy itself is tested in pkg/drivers/password.
 func TestGeneratePassword(t *testing.T) {
-	seen := map[string]bool{}
-	for i := 0; i < 200; i++ {
-		p, err := generatePassword()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(p) != passwordLen || !passwordRE.MatchString(p) || !hasAllClasses(p) {
-			t.Fatalf("generated password %d does not meet the policy", i)
-		}
-		if err := validatePassword(p); err != nil {
-			t.Fatalf("generated password rejected: %v", err)
-		}
-		if seen[p] {
-			t.Fatal("generated password repeated")
-		}
-		seen[p] = true
+	p, err := generatePassword()
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestValidatePassword(t *testing.T) {
-	if err := validatePassword("Abcdefgh-1234567"); err != nil {
-		t.Errorf("16 safe characters: %v", err)
+	if len(p) != passwordLen {
+		t.Fatalf("generated password has %d characters", len(p))
 	}
-	bad := []string{
-		"", "short-1A", strings.Repeat("a", 129),
-		"Abcdefgh-123456'", `Abcdefgh-123456\`, "Abcdefgh-123456 ", "Abcdefgh-123456@",
-		"Abcdefgh-123456;", "Abcdefgh-123456`", "Abcdefgh-123456ä", "Abcdefgh-123456\n",
-	}
-	for _, p := range bad {
-		err := validatePassword(p)
-		if err == nil {
-			t.Errorf("password %d accepted", len(p))
-			continue
-		}
-		if p != "" && strings.Contains(err.Error(), p) {
-			t.Errorf("validation error echoes the password")
-		}
+	if err := validatePassword(p); err != nil {
+		t.Fatalf("generated password rejected: %v", err)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
 	"github.com/Yolean/buckety-controller/pkg/template"
 	yclconfig "github.com/Yolean/y-cluster/pkg/configfile"
@@ -48,6 +49,11 @@ type rawBackend struct {
 	// resource, not against the environment. Load decodes and
 	// re-imposes the no-${...} policy on every OTHER key.
 	Parameters json.RawMessage `json:"parameters,omitempty"`
+	// AllowedNamePrefixes confines the names this backend's
+	// Bucketies resolve to (Backend.CheckName). RawMessage for the
+	// same reason as Parameters: entries carry ${namespace}, which
+	// resolves per resource.
+	AllowedNamePrefixes json.RawMessage `json:"allowedNamePrefixes,omitempty"`
 }
 
 // Backend is a resolved backend after driver factory invocation.
@@ -56,6 +62,86 @@ type Backend struct {
 	Driver     registry.Driver
 	Defaults   map[string]string
 	Parameters map[string]string
+	// AllowedNamePrefixes are prefix templates, resolved per
+	// namespace, that resolved names must start with. nil means
+	// names are not restricted; empty means only the namespace
+	// annotation's prefixes are allowed.
+	AllowedNamePrefixes []string
+}
+
+// RestrictsNames reports whether the backend confines resolved
+// names to allowed prefixes.
+func (b Backend) RestrictsNames() bool { return b.AllowedNamePrefixes != nil }
+
+// NamePrefixes returns the prefixes a Buckety in namespace may
+// resolve its name to on this backend: the backend's
+// allowedNamePrefixes resolved for the namespace, then the entries
+// of the namespace's AnnotationAllowedNamePrefixes annotation.
+func (b Backend) NamePrefixes(namespace string, nsAnnotations map[string]string) ([]string, error) {
+	out := make([]string, 0, len(b.AllowedNamePrefixes))
+	for i, tmpl := range b.AllowedNamePrefixes {
+		p, err := resolvePrefix(tmpl, namespace, b.Defaults)
+		if err != nil {
+			return nil, fmt.Errorf("backend %q allowedNamePrefixes[%d]: %w", b.Name, i, err)
+		}
+		out = append(out, p)
+	}
+	for _, p := range strings.Split(nsAnnotations[bucketyv1.AnnotationAllowedNamePrefixes], ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// CheckName reports whether resolved, the name a Buckety in
+// namespace resolves to, is one the namespace may use on this
+// backend. A backend without allowedNamePrefixes allows any name.
+// Admission checks it before a name is frozen, and the reconciler
+// on every pass, since the annotation can be withdrawn.
+func (b Backend) CheckName(resolved, namespace string, nsAnnotations map[string]string) error {
+	if !b.RestrictsNames() {
+		return nil
+	}
+	prefixes, err := b.NamePrefixes(namespace, nsAnnotations)
+	if err != nil {
+		return err
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(resolved, p) {
+			return nil
+		}
+	}
+	if len(prefixes) == 0 {
+		return fmt.Errorf("%q: backend %q allows namespace %q no names; list prefixes in the Namespace annotation %s", resolved, b.Name, namespace, bucketyv1.AnnotationAllowedNamePrefixes)
+	}
+	return fmt.Errorf("%q does not start with a prefix namespace %q may use on backend %q (%s); more can be listed in the Namespace annotation %s", resolved, namespace, b.Name, strings.Join(quoteAll(prefixes), ", "), bucketyv1.AnnotationAllowedNamePrefixes)
+}
+
+// resolvePrefix resolves one allowedNamePrefixes entry. Prefix
+// templates take ${namespace} and ${backend.X} only: they hold for
+// every Buckety in the namespace, so its name and labels cannot
+// enter them.
+func resolvePrefix(tmpl, namespace string, defaults map[string]string) (string, error) {
+	if strings.Contains(tmpl, "${name}") {
+		return "", fmt.Errorf("%q: prefix templates support ${namespace} and ${backend.X} only", tmpl)
+	}
+	p, err := template.Resolve(tmpl, template.Inputs{Namespace: namespace, BackendDefaults: defaults})
+	if err != nil {
+		return "", fmt.Errorf("%q: %w (prefix templates support ${namespace} and ${backend.X} only)", tmpl, err)
+	}
+	if p == "" {
+		return "", fmt.Errorf("%q resolves to an empty prefix, which would allow every name", tmpl)
+	}
+	return p, nil
+}
+
+func quoteAll(s []string) []string {
+	out := make([]string, len(s))
+	for i, v := range s {
+		out[i] = fmt.Sprintf("%q", v)
+	}
+	return out
 }
 
 // EffectiveParameters merges the backend's parameter defaults
@@ -117,6 +203,18 @@ func (b Backend) ResolvedParameters(bkyName, bkyNamespace string, crParams map[s
 type Loaded struct {
 	// Backends keyed by name for O(1) lookup from reconcilers.
 	Backends map[string]Backend
+}
+
+// RestrictsNames reports whether any backend sets
+// allowedNamePrefixes, which is when the controller reads
+// Namespaces.
+func (l *Loaded) RestrictsNames() bool {
+	for _, b := range l.Backends {
+		if b.RestrictsNames() {
+			return true
+		}
+	}
+	return false
 }
 
 // Lookup returns the backend by name, or false if unknown.
@@ -181,11 +279,32 @@ func Load(dir string) (*Loaded, error) {
 		if err := drv.ValidateParameters(params); err != nil {
 			return nil, fmt.Errorf("backends[%d] %q: parameters: %w", i, b.Name, err)
 		}
+		var prefixes []string
+		if len(b.AllowedNamePrefixes) > 0 && string(b.AllowedNamePrefixes) != "null" {
+			if err := yaml.UnmarshalStrict(b.AllowedNamePrefixes, &prefixes); err != nil {
+				return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes: %w", i, b.Name, err)
+			}
+			if prefixes == nil {
+				// An explicit empty list restricts to the annotation.
+				prefixes = []string{}
+			}
+			for j, p := range prefixes {
+				if _, err := resolvePrefix(p, "startup-check", b.Defaults); err != nil {
+					return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes[%d]: %w", i, b.Name, j, err)
+				}
+			}
+		}
+		if prefixes == nil {
+			if why := registry.NamePrefixesRequired(drv); why != "" {
+				return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes is required: %s; list prefixes such as ${namespace}. or set [] to allow only those in Namespace annotations", i, b.Name, why)
+			}
+		}
 		out.Backends[b.Name] = Backend{
-			Name:       b.Name,
-			Driver:     drv,
-			Defaults:   b.Defaults,
-			Parameters: parameters,
+			Name:                b.Name,
+			Driver:              drv,
+			Defaults:            b.Defaults,
+			Parameters:          parameters,
+			AllowedNamePrefixes: prefixes,
 		}
 	}
 	return out, nil

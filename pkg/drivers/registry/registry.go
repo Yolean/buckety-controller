@@ -263,6 +263,60 @@ func ForgetBuckety(d Driver, namespace, name string) {
 	}
 }
 
+// AccessRequest identifies a BucketyAccess for validation: the
+// namespace and name it lives under, its role (the CRD defaults it
+// to ReadWrite) and its parameters.
+type AccessRequest struct {
+	Namespace  string
+	Name       string
+	Role       string
+	Parameters map[string]string
+}
+
+// ValidateAccess validates a BucketyAccess against driver d. Drivers
+// whose rules depend on the access's namespace or role (kadm: the
+// consumerGroupPrefix must start with the namespace, and Reader and
+// ReadWrite need one when credentials are scoped) implement
+// ValidateAccess(AccessRequest); the others are asked
+// ValidateAccessParameters. The admission webhook and the
+// BucketyAccess reconciler both call this, so they agree.
+func ValidateAccess(d Driver, req AccessRequest) error {
+	if v, ok := d.(interface{ ValidateAccess(AccessRequest) error }); ok {
+		return v.ValidateAccess(req)
+	}
+	return d.ValidateAccessParameters(req.Parameters)
+}
+
+// SecretReader returns the data of the Secret namespace/name. The
+// controller reads it from the API server uncached: such Secrets
+// (a broker CA in the Kafka namespace) are not the controller's own
+// and carry no owned label.
+type SecretReader func(ctx context.Context, namespace, name string) (map[string][]byte, error)
+
+// UseSecretReader hands r to drivers with the optional capability
+// UseSecretReader(SecretReader): drivers that take material from a
+// Secret the controller cannot mount, such as the kadm driver's
+// broker CA. Drivers without it are skipped. Called once at startup,
+// before the manager starts.
+func UseSecretReader(d Driver, r SecretReader) {
+	if u, ok := d.(interface{ UseSecretReader(SecretReader) }); ok {
+		u.UseSecretReader(r)
+	}
+}
+
+// NamePrefixesRequired returns why a backend on d must set
+// allowedNamePrefixes, or "" when it need not: drivers with the
+// optional capability NamePrefixesRequired() string, such as kadm
+// with per-access credentials, whose isolation between namespaces
+// holds only when each namespace is confined to its own names.
+// An explicit empty list satisfies it.
+func NamePrefixesRequired(d Driver) string {
+	if r, ok := d.(interface{ NamePrefixesRequired() string }); ok {
+		return r.NamePrefixesRequired()
+	}
+	return ""
+}
+
 // ErrParameterDrift is the typed error EnsureBuckety returns when
 // it observes drift on the backend it cannot reconcile in place
 // (e.g. Kafka partition shrink). The controller maps this to a

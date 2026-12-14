@@ -1,7 +1,12 @@
 // Package webhook implements the single validating admission
 // webhook for Buckety + BucketyAccess. SPEC §Non-goals says no
 // cross-resource invariants; this webhook focuses on per-resource
-// parameter validation and naming-template resolution.
+// parameter validation and naming-template resolution. It reads two
+// other objects: a BucketyAccess's Buckety, to find the driver that
+// validates the access, and a Buckety's Namespace, for the name
+// prefixes it may use. Both come from the manager's cache, and from
+// the API server when the cache lacks the object or its answer would
+// deny (Validator.Live).
 //
 // CRD-level CEL handles immutability of spec.backend / spec.name /
 // bucketyRef / credentialsSecretName, so the webhook does not
@@ -11,6 +16,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -21,14 +27,40 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
 	"github.com/Yolean/buckety-controller/pkg/config"
+	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
 )
 
 // Validator is the single handler the controller registers at
 // /validate. It dispatches by request Kind.
 type Validator struct {
 	Config *config.Loaded
+	// Reader reads Bucketies and Namespaces: the manager's cached
+	// client. Namespaces are read only for backends with
+	// allowedNamePrefixes. nil skips the checks that need it
+	// (tests).
+	Reader client.Reader
+	// Live reads from the API server, for what the cache may not
+	// have yet when objects are applied together: a NotFound, and a
+	// Namespace whose cached annotations deny a name. nil leaves the
+	// cache's answer (tests).
+	Live client.Reader
+}
+
+// get reads key from the cache, and from the API server when the
+// cache does not have it.
+func (v *Validator) get(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	err := v.Reader.Get(ctx, key, obj)
+	if apierrors.IsNotFound(err) && v.Live != nil {
+		err = v.Live.Get(ctx, key, obj)
+	}
+	return err
 }
 
 // Register installs the handler at /validate on the manager's
@@ -59,6 +91,18 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 	if err := json.Unmarshal(req.Object.Raw, &bky); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	if !bky.DeletionTimestamp.IsZero() {
+		// The controller's finalizer removal on an object that is
+		// going away; a check failing now would only wedge it.
+		return admission.Allowed("")
+	}
+	var old *bucketyv1.Buckety
+	if req.Operation == admissionv1.Update && len(req.OldObject.Raw) > 0 {
+		old = &bucketyv1.Buckety{}
+		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
 
 	backend, ok := v.Config.Lookup(bky.Spec.Backend)
 	if !ok {
@@ -87,6 +131,14 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 		if err := backend.Driver.ValidateResourceName(resolved); err != nil {
 			return admission.Denied(fmt.Sprintf("spec.name: resolves to %q: %v", resolved, err))
 		}
+		if backend.RestrictsNames() {
+			if err := v.checkName(ctx, backend, resolved, bky.Namespace); err != nil {
+				if errors.Is(err, errReadNamespace) {
+					return admission.Errored(http.StatusInternalServerError, err)
+				}
+				return admission.Denied(fmt.Sprintf("spec.name: resolves to %v", err))
+			}
+		}
 	}
 
 	// Merged + resolved views (config.Backend.ResolvedParameters):
@@ -100,11 +152,7 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 	}
 
 	var warnings []string
-	if req.Operation == admissionv1.Update && len(req.OldObject.Raw) > 0 {
-		var old bucketyv1.Buckety
-		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
-			return admission.Errored(http.StatusBadRequest, err)
-		}
+	if old != nil {
 		// Merged views on both sides: dropping a CR key that a
 		// backend default also defines falls back to the default
 		// value, and that transition must pass immutability too.
@@ -132,8 +180,27 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 	}
 
 	// defaultAccess shape: enforce non-empty Secret name.
-	if bky.Spec.DefaultAccess != nil && bky.Spec.DefaultAccess.CredentialsSecretName == "" {
-		return admission.Denied("spec.defaultAccess.credentialsSecretName is required when defaultAccess is set")
+	if da := bky.Spec.DefaultAccess; da != nil {
+		if da.CredentialsSecretName == "" {
+			return admission.Denied("spec.defaultAccess.credentialsSecretName is required when defaultAccess is set")
+		}
+		// The implicit access is validated like any access, so that a
+		// role it cannot be granted (kadm with per-access credentials
+		// needs a consumerGroupPrefix for Reader and ReadWrite, and
+		// defaultAccess carries no parameters) fails the apply instead
+		// of the access. Only when defaultAccess changes: an existing
+		// Buckety must stay updatable when the backend's rules change.
+		if old == nil || !equality.Semantic.DeepEqual(old.Spec.DefaultAccess, da) {
+			role := da.Role
+			if role == "" {
+				role = bucketyv1.RoleReadWrite
+			}
+			if err := registry.ValidateAccess(backend.Driver, registry.AccessRequest{
+				Namespace: bky.Namespace, Name: bky.Name, Role: string(role),
+			}); err != nil {
+				return admission.Denied(fmt.Sprintf("spec.defaultAccess: %v; defaultAccess carries no parameters, so use an explicit BucketyAccess", err))
+			}
+		}
 	}
 
 	return admission.Allowed("").WithWarnings(warnings...)
@@ -159,7 +226,7 @@ func removedConfigKeys(oldParams, newParams map[string]string) []string {
 	return removed
 }
 
-func (v *Validator) validateAccess(_ context.Context, req admission.Request) admission.Response {
+func (v *Validator) validateAccess(ctx context.Context, req admission.Request) admission.Response {
 	if req.Operation == admissionv1.Delete {
 		return admission.Allowed("")
 	}
@@ -167,16 +234,101 @@ func (v *Validator) validateAccess(_ context.Context, req admission.Request) adm
 	if err := json.Unmarshal(req.Object.Raw, &access); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	if !access.DeletionTimestamp.IsZero() {
+		// The finalizer removal after revocation; see validateBuckety.
+		return admission.Allowed("")
+	}
 	if access.Spec.BucketyRef.Name == "" {
 		return admission.Denied("spec.bucketyRef.name is required")
 	}
 	if access.Spec.CredentialsSecretName == "" {
 		return admission.Denied("spec.credentialsSecretName is required")
 	}
-	// Parameter validation happens in the reconcile loop
-	// (ValidateAccessParameters): resolving the driver requires the
-	// referenced Buckety, which may legitimately not exist at
-	// admission time, and admission webhooks should not read from
-	// the API server. Role enum is enforced by the CRD schema.
+	if req.Operation == admissionv1.Update && len(req.OldObject.Raw) > 0 {
+		var old bucketyv1.BucketyAccess
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		if old.Spec.Role == access.Spec.Role && equality.Semantic.DeepEqual(old.Spec.Parameters, access.Spec.Parameters) {
+			// Nothing the driver validates changed: finalizer and
+			// label updates stay possible when the rules changed.
+			return admission.Allowed("")
+		}
+	}
+	// The driver validates the access once its Buckety exists. The
+	// Buckety may legitimately not exist yet (applied together, or
+	// later); the reconciler validates again before every grant, so
+	// this is early feedback, not the only check. Role enum is
+	// enforced by the CRD schema.
+	if v.Reader == nil {
+		return admission.Allowed("")
+	}
+	if access.Labels[bucketyv1.LabelImplicit] == "true" {
+		// The controller's own write of a defaultAccess, validated with
+		// its Buckety. A defaultAccess admitted under earlier rules
+		// must not loop on denied creates: its reconciler surfaces
+		// InvalidParameters on the access instead.
+		return admission.Allowed("")
+	}
+	var bky bucketyv1.Buckety
+	if err := v.get(ctx, client.ObjectKey{Namespace: access.Namespace, Name: access.Spec.BucketyRef.Name}, &bky); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Not in the API server either (v.get): the Buckety does
+			// not exist yet, and the reconciler validates the access
+			// before its first grant.
+			return admission.Allowed("")
+		}
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	backendName := bky.Status.Backend
+	if backendName == "" {
+		backendName = bky.Spec.Backend
+	}
+	backend, ok := v.Config.Lookup(backendName)
+	if !ok {
+		return admission.Allowed("")
+	}
+	if err := registry.ValidateAccess(backend.Driver, registry.AccessRequest{
+		Namespace:  access.Namespace,
+		Name:       access.Name,
+		Role:       string(access.Spec.Role),
+		Parameters: access.Spec.Parameters,
+	}); err != nil {
+		return admission.Denied(err.Error())
+	}
 	return admission.Allowed("")
+}
+
+// errReadNamespace marks a failure to read the Namespace, as
+// opposed to a name it does not allow.
+var errReadNamespace = errors.New("read Namespace for its allowed name prefixes")
+
+// checkName checks name against the prefixes namespace may use on
+// backend (config.Backend.CheckName). The cache answers an allowed
+// name; a denial is confirmed by a live read, since an annotation
+// applied together with the Buckety may not have reached the cache.
+func (v *Validator) checkName(ctx context.Context, backend config.Backend, name, namespace string) error {
+	if v.Reader == nil {
+		return fmt.Errorf("%w %q: no reader", errReadNamespace, namespace)
+	}
+	var denied error
+	for i, rd := range []client.Reader{v.Reader, v.Live} {
+		if rd == nil {
+			break
+		}
+		var ns corev1.Namespace
+		err := rd.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
+		// Only the first reader's miss falls through, and then only
+		// to a Live; a Namespace absent from every reader is an error.
+		if apierrors.IsNotFound(err) && i == 0 && v.Live != nil {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%w %q: %v", errReadNamespace, namespace, err)
+		}
+		if denied = backend.CheckName(name, namespace, ns.Annotations); denied == nil {
+			return nil
+		}
+	}
+	return denied
 }

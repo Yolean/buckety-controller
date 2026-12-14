@@ -129,7 +129,7 @@ func checkErr(t *testing.T, err error, want string) {
 // both directions; see the gcs twin for rationale. The generated
 // whole-CR schemas (schema/) compose from this file.
 func TestParametersSchemaInSync(t *testing.T) {
-	raw, err := os.ReadFile("schema/v0.1/parameters.schema.json")
+	raw, err := os.ReadFile("schema/v0.2/parameters.schema.json")
 	if err != nil {
 		t.Fatalf("read schema: %v", err)
 	}
