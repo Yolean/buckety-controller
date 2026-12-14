@@ -138,6 +138,7 @@
                           "items": {
                             "type": "string"
                           },
+                          "maxItems": 256,
                           "type": "array"
                         }
                       },
@@ -147,12 +148,14 @@
                       ],
                       "type": "object"
                     },
+                    "maxItems": 64,
                     "type": "array"
                   },
                   "matchLabels": {
                     "additionalProperties": {
                       "type": "string"
                     },
+                    "maxProperties": 64,
                     "type": "object"
                   }
                 },
@@ -178,6 +181,7 @@
             ],
             "type": "object"
           },
+          "maxItems": 32,
           "type": "array"
         }
       },
