@@ -418,7 +418,8 @@ are in [`SPEC.md`](./SPEC.md#naming-templates).
   Secret in the same namespace as the `BucketyAccess`. Multiple
   accesses can target the same Buckety (in v1alpha1 they all
   receive identical credentials, except with `mysql`, where each
-  gets its own user).
+  gets its own user, and `kadm` with `securityProtocol`, where each
+  gets its own SCRAM user).
 
 Both kinds are namespaced. Cross-namespace `bucketyRef` is not
 supported in v1alpha1.

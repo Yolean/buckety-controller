@@ -275,13 +275,17 @@ status:
 Each `BucketyAccess` mints exactly one Secret. Multiple
 `BucketyAccess` instances can reference the same `Buckety`; in
 v1alpha1 (no per-consumer scoping), they all receive identical
-credentials drawn from the backend's root config. The CRD shape
+credentials drawn from the backend's root config, except with the
+mysql driver and the kadm driver with `securityProtocol`, where
+each access gets its own credential. The CRD shape
 already supports per-access scoping for v1alpha2 — drivers are
 expected to ignore role/parameter values they don't yet
 implement and surface a `ScopingNotImplemented` condition rather
 than silently treating Reader as ReadWrite. The mysql driver
 scopes per access and role already, and refuses a role it has no
-grant set for (`Writer`) instead of ignoring it.
+grant set for (`Writer`) instead of ignoring it. So does the kadm
+driver with `securityProtocol`: each access is its own SCRAM user
+with ACLs for its role.
 
 ## Implicit access (`defaultAccess`)
 
