@@ -99,7 +99,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // bucketyToAccesses returns Reconcile requests for every
 // BucketyAccess, in any namespace, whose bucketyRef names bky, whose
 // bucketySelector matches bky's labels, or whose status lists bky as
-// granted (a label removed since).
+// granted or excluded (a label removed since).
 func (r *Reconciler) bucketyToAccesses(ctx context.Context, obj client.Object) []reconcile.Request {
 	bky, ok := obj.(*bucketyv1.Buckety)
 	if !ok {
@@ -114,7 +114,7 @@ func (r *Reconciler) bucketyToAccesses(ctx context.Context, obj client.Object) [
 		a := &accesses.Items[i]
 		match := sharing.Refers(a, bky)
 		if !match && sharing.Selects(a) {
-			match = sharing.Granted(a, bky.Namespace, bky.Name)
+			match = sharing.Granted(a, bky.Namespace, bky.Name) || sharing.Excluded(a, bky.Namespace, bky.Name)
 			if sel, err := sharing.Selector(a); !match && err == nil {
 				match = sel.Matches(labels.Set(bky.Labels))
 			}

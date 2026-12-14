@@ -513,3 +513,150 @@ func TestSelectorNameCheckConfirmedLive(t *testing.T) {
 		t.Errorf("without the annotation: excluded %+v", got.Status.Excluded)
 	}
 }
+
+// A Buckety being deleted is withdrawn from a selector access; when
+// an excluded Buckety stops matching, the Buckety watch finds the
+// access by its exclusion, so status.excluded does not go stale.
+func TestSelectorExclusionDeletingAndWatched(t *testing.T) {
+	ctx := context.Background()
+	scheme := sharingScheme(t)
+	grant := map[string]string{"example.com/grant": "user-states"}
+	idpWriter := shareWith(map[string]string{corev1.LabelMetadataName: "idp"}, bucketyv1.RoleWriter)
+	going := readyTopic("site-a", "user-states", grant, idpWriter)
+	going.Finalizers = []string{bucketyv1.FinalizerCleanup}
+	access := &bucketyv1.BucketyAccess{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-states", Namespace: "idp", UID: "uid-s", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+		Spec: bucketyv1.BucketyAccessSpec{
+			BucketySelector: &metav1.LabelSelector{MatchLabels: grant}, Backend: "be",
+			CredentialsSecretName: "user-states", Role: bucketyv1.RoleWriter,
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(ns("idp", nil), ns("site-a", nil), ns("site-b", nil), going,
+			readyTopic("site-b", "user-states", grant), access).
+		WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+		Build()
+	rec := &grantRecorder{principal: "User:idp.user-states", minted: true, data: map[string][]byte{"username": []byte("idp.user-states")}}
+	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
+		"be": {Name: "be", Driver: selectingRecorder{rec}},
+	}}}
+	reconcile := func() bucketyv1.BucketyAccess {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcilerRequest("idp", "user-states")); err != nil {
+			t.Fatal(err)
+		}
+		return getAccess(t, cl, "idp", "user-states")
+	}
+	if got := reconcile(); len(got.Status.Grants) != 1 || got.Status.Grants[0].Namespace != "site-a" {
+		t.Fatalf("grants %+v, excluded %+v", got.Status.Grants, got.Status.Excluded)
+	}
+
+	if err := cl.Delete(ctx, going); err != nil {
+		t.Fatal(err)
+	}
+	got := reconcile()
+	want := []bucketyv1.Exclusion{
+		{Namespace: "site-a", Name: "user-states", Reason: "Deleting"},
+		{Namespace: "site-b", Name: "user-states", Reason: "NotShared"},
+	}
+	if len(got.Status.Grants) != 0 || !slices.Equal(got.Status.Excluded, want) {
+		t.Errorf("grants %+v, excluded %+v", got.Status.Grants, got.Status.Excluded)
+	}
+	if rec.req == nil || len(rec.req.BucketyNames) != 0 {
+		t.Errorf("grant request with a Buckety being deleted: %+v", rec.req)
+	}
+
+	var siteB bucketyv1.Buckety
+	if err := cl.Get(ctx, types.NamespacedName{Namespace: "site-b", Name: "user-states"}, &siteB); err != nil {
+		t.Fatal(err)
+	}
+	siteB.Labels = nil
+	if reqs := r.bucketyToAccesses(ctx, &siteB); len(reqs) != 1 || reqs[0].Namespace != "idp" || reqs[0].Name != "user-states" {
+		t.Errorf("Buckety watch for an excluded Buckety that no longer matches: %v", reqs)
+	}
+	other := siteB.DeepCopy()
+	other.Name = "unrelated"
+	if reqs := r.bucketyToAccesses(ctx, other); len(reqs) != 0 {
+		t.Errorf("Buckety watch for an unrelated Buckety: %v", reqs)
+	}
+}
+
+// A Namespace's label change concerns the accesses in it that
+// sharedWith decides on, not those that name a Buckety in their own
+// namespace.
+func TestNamespaceToAccesses(t *testing.T) {
+	ctx := context.Background()
+	scheme := sharingScheme(t)
+	mk := func(namespace, name string, f func(*bucketyv1.BucketyAccessSpec)) *bucketyv1.BucketyAccess {
+		a := &bucketyv1.BucketyAccess{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec:       bucketyv1.BucketyAccessSpec{CredentialsSecretName: name},
+		}
+		f(&a.Spec)
+		return a
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		mk("site-a", "cross", func(s *bucketyv1.BucketyAccessSpec) {
+			s.BucketyRef = bucketyv1.BucketyRef{Name: "events", Namespace: "platform"}
+		}),
+		mk("site-a", "selector", func(s *bucketyv1.BucketyAccessSpec) {
+			s.BucketySelector, s.Backend = &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}, "be"
+		}),
+		mk("site-a", "own", func(s *bucketyv1.BucketyAccessSpec) { s.BucketyRef = bucketyv1.BucketyRef{Name: "events"} }),
+		mk("site-a", "own-explicit", func(s *bucketyv1.BucketyAccessSpec) {
+			s.BucketyRef = bucketyv1.BucketyRef{Name: "events", Namespace: "site-a"}
+		}),
+		mk("site-b", "cross", func(s *bucketyv1.BucketyAccessSpec) {
+			s.BucketyRef = bucketyv1.BucketyRef{Name: "events", Namespace: "platform"}
+		}),
+	).Build()
+	r := &Reconciler{Client: cl, Scheme: scheme}
+	var got []string
+	for _, req := range r.namespaceToAccesses(ctx, ns("site-a", nil)) {
+		got = append(got, req.String())
+	}
+	slices.Sort(got)
+	if want := []string{"site-a/cross", "site-a/selector"}; !slices.Equal(got, want) {
+		t.Errorf("namespaceToAccesses %v, want %v", got, want)
+	}
+}
+
+// Deleting a selector access whose backend is gone from the config
+// waits while its principal is a credential to revoke, and lets go
+// when there is none.
+func TestSelectorDeletionBackendMissing(t *testing.T) {
+	ctx := context.Background()
+	scheme := sharingScheme(t)
+	for _, revocable := range []bool{true, false} {
+		access := &bucketyv1.BucketyAccess{
+			ObjectMeta: metav1.ObjectMeta{Name: "user-states", Namespace: "idp", UID: "uid-s", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+			Spec: bucketyv1.BucketyAccessSpec{
+				BucketySelector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}, Backend: "gone",
+				CredentialsSecretName: "user-states", Role: bucketyv1.RoleWriter,
+			},
+			Status: bucketyv1.BucketyAccessStatus{Principal: "User:idp.user-states", PrincipalRevocable: revocable},
+		}
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns("idp", nil), access).
+			WithStatusSubresource(&bucketyv1.BucketyAccess{}).Build()
+		r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{}}}
+		if err := cl.Delete(ctx, access); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Reconcile(ctx, reconcilerRequest("idp", "user-states")); err != nil {
+			t.Fatal(err)
+		}
+		var got bucketyv1.BucketyAccess
+		err := cl.Get(ctx, types.NamespacedName{Namespace: "idp", Name: "user-states"}, &got)
+		switch {
+		case revocable && err != nil:
+			t.Errorf("revocable principal, backend gone: released (%v)", err)
+		case revocable:
+			c := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+			if c == nil || c.Reason != "BackendUnavailable" || !strings.Contains(c.Message, `backend "gone"`) {
+				t.Errorf("revocable principal, backend gone: Ready %+v", c)
+			}
+		case !apierrors.IsNotFound(err):
+			t.Errorf("no revocable principal, backend gone: not released (%v, finalizers %v)", err, got.Finalizers)
+		}
+	}
+}
