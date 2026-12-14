@@ -101,13 +101,33 @@ func decodeConfig(raw json.RawMessage) (*Config, error) {
 	return &c, nil
 }
 
+// validHostPort accepts what the schema's pattern
+// ^[^,\s]+:[0-9]+$ does for one clientBootstrap entry: a non-empty
+// host without whitespace or comma, and a numeric port. An IPv6
+// literal is bracketed, as in "[::1]:9092".
+func validHostPort(a string) bool {
+	if strings.ContainsAny(a, ", \t\r\n\v\f") {
+		return false
+	}
+	host, port, err := net.SplitHostPort(a)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Config) validate() error {
 	if len(c.SeedBrokers) == 0 {
 		return fmt.Errorf("missing required field %q", "seedBrokers")
 	}
 	if c.ClientBootstrap != "" {
 		for _, a := range strings.Split(c.ClientBootstrap, ",") {
-			if _, _, err := net.SplitHostPort(a); err != nil || strings.TrimSpace(a) != a {
+			if !validHostPort(a) {
 				return fmt.Errorf("clientBootstrap %q must be a comma-separated list of host:port", c.ClientBootstrap)
 			}
 		}

@@ -50,6 +50,14 @@ func TestDecodeConfig(t *testing.T) {
 		{"caSecret without name", `{"seedBrokers":["k:9095"],"admin":{"securityProtocol":"SSL"},"caSecret":{"namespace":"a"}}`, "caSecret.name"},
 		{"bad clientBootstrap", `{"seedBrokers":["k:9092"],"clientBootstrap":"k"}`, "host:port"},
 		{"clientBootstrap list", `{"seedBrokers":["k:9092"],"clientBootstrap":"a:9095,b:9095"}`, ""},
+		{"clientBootstrap without a host", `{"seedBrokers":["k:9092"],"clientBootstrap":":9095"}`, "host:port"},
+		{"clientBootstrap without a port", `{"seedBrokers":["k:9092"],"clientBootstrap":"k:"}`, "host:port"},
+		{"clientBootstrap with a non-numeric port", `{"seedBrokers":["k:9092"],"clientBootstrap":"k:abc"}`, "host:port"},
+		{"clientBootstrap with a signed port", `{"seedBrokers":["k:9092"],"clientBootstrap":"k:+9095"}`, "host:port"},
+		{"clientBootstrap with an empty entry", `{"seedBrokers":["k:9092"],"clientBootstrap":"a:9095,,b:9095"}`, "host:port"},
+		{"clientBootstrap with a trailing comma", `{"seedBrokers":["k:9092"],"clientBootstrap":"a:9095,"}`, "host:port"},
+		{"clientBootstrap with a space", `{"seedBrokers":["k:9092"],"clientBootstrap":"a:9095, b:9095"}`, "host:port"},
+		{"clientBootstrap with a bracketed IPv6 host", `{"seedBrokers":["k:9092"],"clientBootstrap":"[::1]:9095"}`, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
