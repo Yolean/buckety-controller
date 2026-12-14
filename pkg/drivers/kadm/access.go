@@ -82,6 +82,13 @@ func (d *Driver) NamePrefixesRequired() string {
 	return "kadm with securityProtocol isolates namespaces only when each is confined to its own topic names"
 }
 
+// SupportsSelector (registry.SupportsSelector): one principal holds
+// literal ACLs on any number of topics, so an access with
+// bucketySelector is one user with the role's ACLs on each topic it
+// is granted. Without securityProtocol such an access gets the
+// shared connection details like any other.
+func (d *Driver) SupportsSelector() bool { return true }
+
 // GrantAccess returns the Secret payload for a BucketyAccess.
 //
 // Without securityProtocol: bootstrap and topic, the same for every
@@ -95,15 +102,24 @@ func (d *Driver) NamePrefixesRequired() string {
 // never change a running client's credential; a password written
 // into the Secret is applied to the broker, and deleting the Secret
 // rotates it.
+//
+// For an access with bucketySelector (req.BySelector) the ACLs cover
+// every topic in req.BucketyNames, possibly none, and the Secret has
+// no topic key.
 func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (registry.GrantResult, error) {
+	topics := []string{req.BucketyName}
+	if req.BySelector {
+		topics = req.BucketyNames
+	}
 	if !d.scoped() {
+		data := map[string][]byte{"bootstrap": []byte(d.Bootstrap())}
+		if !req.BySelector {
+			data["topic"] = []byte(req.BucketyName)
+		}
 		return registry.GrantResult{
-			SecretData: map[string][]byte{
-				"bootstrap": []byte(d.Bootstrap()),
-				"topic":     []byte(req.BucketyName),
-			},
-			Principal: v01Principal,
-			Scoped:    false,
+			SecretData: data,
+			Principal:  v01Principal,
+			Scoped:     false,
 		}, nil
 	}
 	if err := d.ValidateAccess(registry.AccessRequest{
@@ -111,8 +127,10 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 	}); err != nil {
 		return registry.GrantResult{}, fmt.Errorf("kadm: %w", err)
 	}
-	if err := d.ValidateResourceName(req.BucketyName); err != nil {
-		return registry.GrantResult{}, fmt.Errorf("kadm: %w", err)
+	for _, t := range topics {
+		if err := d.ValidateResourceName(t); err != nil {
+			return registry.GrantResult{}, fmt.Errorf("kadm: %w", err)
+		}
 	}
 	user, err := userName(req.AccessNamespace, req.AccessName)
 	if err != nil {
@@ -122,7 +140,7 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 		return registry.GrantResult{}, fmt.Errorf("kadm: access %s/%s would be the controller's own user %q", req.AccessNamespace, req.AccessName, user)
 	}
 	principal := "User:" + user
-	want := wantACLs(req.BucketyName, req.Role, req.Parameters[paramConsumerGroupPrefix])
+	want := wantTopicsACLs(topics, req.Role, req.Parameters[paramConsumerGroupPrefix])
 
 	var ca []byte
 	if d.cfg.SecurityProtocol == protocolSASLSSL && d.cfg.CASecret != nil {
@@ -167,11 +185,13 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 
 	data := map[string][]byte{
 		"bootstrap":        []byte(d.Bootstrap()),
-		"topic":            []byte(req.BucketyName),
 		"username":         []byte(user),
 		"password":         []byte(pw),
 		"mechanism":        []byte(mechanism),
 		"securityProtocol": []byte(d.cfg.SecurityProtocol),
+	}
+	if !req.BySelector {
+		data["topic"] = []byte(req.BucketyName)
 	}
 	if ca != nil {
 		data["ca.crt"] = ca
@@ -391,6 +411,12 @@ func (a acl) String() string {
 
 // wantACLs is the ACL set of role on topic, sorted.
 func wantACLs(topic, role, groupPrefix string) []acl {
+	return wantTopicsACLs([]string{topic}, role, groupPrefix)
+}
+
+// wantTopicsACLs is the ACL set of role on each of topics, with the
+// group grant once, sorted. No topics leaves the group grant alone.
+func wantTopicsACLs(topics []string, role, groupPrefix string) []acl {
 	var ops []kmsg.ACLOperation
 	switch role {
 	case roleReader:
@@ -402,8 +428,15 @@ func wantACLs(topic, role, groupPrefix string) []acl {
 	}
 	ops = append(ops, kmsg.ACLOperationDescribe, kmsg.ACLOperationDescribeConfigs)
 	var out []acl
-	for _, op := range ops {
-		out = append(out, acl{kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral, op})
+	seen := map[string]bool{}
+	for _, topic := range topics {
+		if seen[topic] {
+			continue
+		}
+		seen[topic] = true
+		for _, op := range ops {
+			out = append(out, acl{kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral, op})
+		}
 	}
 	if groupPrefix != "" {
 		out = append(out, acl{kmsg.ACLResourceTypeGroup, groupPrefix, kmsg.ACLResourcePatternTypePrefixed, kmsg.ACLOperationRead})

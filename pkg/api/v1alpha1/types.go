@@ -141,6 +141,25 @@ type BucketySpec struct {
 	// SPEC.md §Implicit access for the lifecycle and the
 	// migration corner cases.
 	DefaultAccess *DefaultAccess `json:"defaultAccess,omitempty"`
+
+	// SharedWith admits BucketyAccess objects in other namespaces,
+	// by the access's namespace and role. Accesses in this
+	// Buckety's own namespace need no entry. Removing an entry
+	// revokes the accesses it admitted. See SPEC.md section
+	// "Sharing across namespaces".
+	SharedWith []SharedWith `json:"sharedWith,omitempty"`
+}
+
+// SharedWith is one sharing rule of a Buckety: accesses in the
+// namespaces the selector matches may hold the listed roles.
+type SharedWith struct {
+	// NamespaceSelector selects namespaces by their labels. It must
+	// not be empty; kubernetes.io/metadata.name, which the API
+	// server sets, names a namespace in a way its own users cannot
+	// change.
+	NamespaceSelector metav1.LabelSelector `json:"namespaceSelector"`
+	// Roles the selected namespaces' accesses may hold.
+	Roles []Role `json:"roles"`
 }
 
 // BucketyStatus carries reconcile state. Several fields are
@@ -211,17 +230,34 @@ type BucketyList struct {
 	Items           []Buckety `json:"items"`
 }
 
-// BucketyRef references a Buckety by name in the same namespace.
-// Cross-namespace refs are not in v1alpha1.
+// BucketyRef references a Buckety by name, in the access's own
+// namespace unless Namespace is set. A Buckety in another namespace
+// must admit the access through its spec.sharedWith.
 type BucketyRef struct {
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // BucketyAccessSpec is the user-authored portion of a BucketyAccess.
 type BucketyAccessSpec struct {
-	// BucketyRef must point to a Buckety in the same namespace.
-	// Immutable.
-	BucketyRef BucketyRef `json:"bucketyRef"`
+	// BucketyRef names the one Buckety this access is for.
+	// Immutable. Exactly one of BucketyRef and BucketySelector is
+	// set.
+	BucketyRef BucketyRef `json:"bucketyRef,omitzero"`
+
+	// BucketySelector makes this access one principal over every
+	// Buckety, in any namespace, whose labels it matches and whose
+	// sharedWith admits this access's namespace and role (Bucketies
+	// in the access's own namespace need no sharedWith). Only
+	// drivers that grant one principal many resources support it
+	// (kadm). The Secret then carries no resource-type key;
+	// status.grants lists what is granted.
+	BucketySelector *metav1.LabelSelector `json:"bucketySelector,omitempty"`
+
+	// Backend is required with BucketySelector, and only Bucketies
+	// on this backend are matched: one credential belongs to one
+	// backend. Immutable.
+	Backend string `json:"backend,omitempty"`
 
 	// CredentialsSecretName is the Secret minted in this
 	// namespace. Immutable.
@@ -255,7 +291,37 @@ type BucketyAccessStatus struct {
 	// static ones release as in v1alpha1.
 	PrincipalRevocable bool `json:"principalRevocable,omitempty"`
 
+	// Grants lists, for an access with bucketySelector, the
+	// Bucketies its principal was last granted, sorted by namespace
+	// and name.
+	Grants []Grant `json:"grants,omitempty"`
+
+	// Excluded lists, for an access with bucketySelector, the
+	// Bucketies its selector matches that it is not granted, and
+	// why, sorted by namespace and name.
+	Excluded []Exclusion `json:"excluded,omitempty"`
+
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type"`
+}
+
+// Exclusion is one Buckety an access's bucketySelector matches
+// without a grant. Reason is one of NotShared (no sharedWith entry
+// admits the access's namespace and role), OtherBackend,
+// NotProvisioned (no backend resource name yet), NotReady (never
+// Ready since it matched), NameNotAllowed (its name is outside its
+// namespace's allowed prefixes) and Deleting.
+type Exclusion struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Reason    string `json:"reason"`
+}
+
+// Grant is one Buckety granted to an access with bucketySelector.
+type Grant struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Resource is the Buckety's status.backendResourceName.
+	Resource string `json:"resource"`
 }
 
 // +kubebuilder:object:root=true

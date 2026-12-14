@@ -105,6 +105,64 @@ spec:
                   credentialsSecretName:
                     type: string
                     minLength: 1
+              sharedWith:
+                type: array
+                maxItems: 32
+                description: |
+                  BucketyAccess objects in other namespaces this
+                  Buckety admits, by the access's namespace and role.
+                  Accesses in this Buckety's own namespace need no
+                  entry. An access is admitted when an entry selects
+                  its namespace and lists its role (ReadWrite only
+                  where listed). Removing an entry revokes the
+                  accesses it admitted. See SPEC.md section "Sharing
+                  across namespaces".
+                items:
+                  type: object
+                  required: [namespaceSelector, roles]
+                  properties:
+                    namespaceSelector:
+                      type: object
+                      description: |
+                        Namespaces whose accesses this entry admits, by
+                        their labels. Must not be empty. Select by
+                        kubernetes.io/metadata.name, which the API server
+                        sets, unless whoever may label the selected
+                        namespaces is trusted with this Buckety.
+                      x-kubernetes-map-type: atomic
+                      x-kubernetes-validations:
+                      - rule: "(has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)"
+                        message: "must not be empty"
+                      properties:
+                        matchLabels:
+                          type: object
+                          maxProperties: 64
+                          additionalProperties:
+                            type: string
+                        matchExpressions:
+                          type: array
+                          maxItems: 64
+                          items:
+                            type: object
+                            required: [key, operator]
+                            properties:
+                              key:
+                                type: string
+                              operator:
+                                type: string
+                                enum: [In, NotIn, Exists, DoesNotExist]
+                              values:
+                                type: array
+                                maxItems: 256
+                                items:
+                                  type: string
+                    roles:
+                      type: array
+                      minItems: 1
+                      description: Roles the selected namespaces' accesses may hold.
+                      items:
+                        type: string
+                        enum: [Reader, Writer, ReadWrite]
           status:
             type: object
             properties:

@@ -28,6 +28,23 @@ func (in *BucketyRef) DeepCopy() *BucketyRef {
 	return out
 }
 
+func (in *SharedWith) DeepCopyInto(out *SharedWith) {
+	*out = *in
+	in.NamespaceSelector.DeepCopyInto(&out.NamespaceSelector)
+	if in.Roles != nil {
+		out.Roles = make([]Role, len(in.Roles))
+		copy(out.Roles, in.Roles)
+	}
+}
+func (in *SharedWith) DeepCopy() *SharedWith {
+	if in == nil {
+		return nil
+	}
+	out := new(SharedWith)
+	in.DeepCopyInto(out)
+	return out
+}
+
 func (in *BucketySpec) DeepCopyInto(out *BucketySpec) {
 	*out = *in
 	if in.Parameters != nil {
@@ -38,6 +55,12 @@ func (in *BucketySpec) DeepCopyInto(out *BucketySpec) {
 	}
 	if in.DefaultAccess != nil {
 		out.DefaultAccess = in.DefaultAccess.DeepCopy()
+	}
+	if in.SharedWith != nil {
+		out.SharedWith = make([]SharedWith, len(in.SharedWith))
+		for i := range in.SharedWith {
+			in.SharedWith[i].DeepCopyInto(&out.SharedWith[i])
+		}
 	}
 }
 func (in *BucketySpec) DeepCopy() *BucketySpec {
@@ -108,6 +131,9 @@ func (in *BucketyList) DeepCopyObject() runtime.Object { return in.DeepCopy() }
 func (in *BucketyAccessSpec) DeepCopyInto(out *BucketyAccessSpec) {
 	*out = *in
 	out.BucketyRef = in.BucketyRef
+	if in.BucketySelector != nil {
+		out.BucketySelector = in.BucketySelector.DeepCopy()
+	}
 	if in.Parameters != nil {
 		out.Parameters = make(map[string]string, len(in.Parameters))
 		for k, v := range in.Parameters {
@@ -126,6 +152,14 @@ func (in *BucketyAccessSpec) DeepCopy() *BucketyAccessSpec {
 
 func (in *BucketyAccessStatus) DeepCopyInto(out *BucketyAccessStatus) {
 	*out = *in
+	if in.Grants != nil {
+		out.Grants = make([]Grant, len(in.Grants))
+		copy(out.Grants, in.Grants)
+	}
+	if in.Excluded != nil {
+		out.Excluded = make([]Exclusion, len(in.Excluded))
+		copy(out.Excluded, in.Excluded)
+	}
 	if in.Conditions != nil {
 		out.Conditions = make([]metav1.Condition, len(in.Conditions))
 		for i := range in.Conditions {

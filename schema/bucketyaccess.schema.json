@@ -43,17 +43,70 @@
     },
     "spec": {
       "properties": {
+        "backend": {
+          "description": "Required with bucketySelector: the backend whose\nBucketies are matched, since one credential belongs\nto one backend. Immutable.\n",
+          "minLength": 1,
+          "type": "string"
+        },
         "bucketyRef": {
-          "description": "Reference to a Buckety in the same namespace.\nCross-namespace references are not supported in\nv1alpha1.\n",
+          "description": "Reference to one Buckety, in this access's namespace\nunless namespace is set. A Buckety in another\nnamespace must admit this access in its\nspec.sharedWith. Immutable.\n",
           "properties": {
             "name": {
               "minLength": 1,
+              "type": "string"
+            },
+            "namespace": {
+              "maxLength": 63,
+              "minLength": 1,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
               "type": "string"
             }
           },
           "required": [
             "name"
           ],
+          "type": "object"
+        },
+        "bucketySelector": {
+          "description": "Makes this access one principal over every Buckety,\nin any namespace, whose labels this selector matches,\nthat is on spec.backend and whose sharedWith admits\nthis access's namespace and role (Bucketies in this\nnamespace need no sharedWith). Must not be empty.\nMutable. The Secret carries no resource-type key;\nstatus.grants lists the Bucketies granted. Supported\nby the kadm driver only.\n",
+          "properties": {
+            "matchExpressions": {
+              "items": {
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "operator": {
+                    "enum": [
+                      "In",
+                      "NotIn",
+                      "Exists",
+                      "DoesNotExist"
+                    ],
+                    "type": "string"
+                  },
+                  "values": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "key",
+                  "operator"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "matchLabels": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          },
           "type": "object"
         },
         "credentialsSecretName": {
@@ -79,7 +132,6 @@
         }
       },
       "required": [
-        "bucketyRef",
         "credentialsSecretName"
       ],
       "type": "object"
@@ -121,6 +173,53 @@
               "lastTransitionTime",
               "reason",
               "message"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "excluded": {
+          "description": "With bucketySelector: the Bucketies the selector\nmatches that are not granted, and why (NotShared,\nOtherBackend, NotProvisioned, NotReady,\nNameNotAllowed, Deleting).\n",
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace",
+              "name",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "grants": {
+          "description": "With bucketySelector: the Bucketies this access's\nprincipal was last granted.\n",
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "resource": {
+                "description": "The Buckety's status.backendResourceName.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace",
+              "name",
+              "resource"
             ],
             "type": "object"
           },

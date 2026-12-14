@@ -14,8 +14,8 @@ package kadm
 //
 // The admin user is buckety-controller (BUCKETY_KAFKA_TEST_ADMIN_USER
 // overrides), a super user on that listener. The test creates two
-// topics and three users named after a random run id, and deletes
-// them at the end. It never prints a password.
+// topics and the users of its accesses, named after a random run id,
+// and deletes them at the end. It never prints a password.
 
 import (
 	"context"
@@ -343,6 +343,82 @@ func TestIntegration(t *testing.T) {
 		eventually(t, "login refused after the out-of-band delete", func() error { return refusedLogin(ctx, clientFor(t, reader.SecretData)) })
 		grant(t, "reader", "Reader", map[string]string{"consumerGroupPrefix": run + ".reader"}, reader.SecretData)
 		eventually(t, "login after the credential was restored", func() error { return clientFor(t, reader.SecretData).Ping(ctx) })
+	})
+
+	// An access with bucketySelector, in a namespace of its own: one
+	// principal over the topics of other namespaces' Bucketies that
+	// share with it. Each grant aligns its ACLs to the topics given,
+	// so a topic dropped from the list (a sharedWith withdrawn) is
+	// revoked while the credential and the other topics stay.
+	t.Run("selector across namespaces", func(t *testing.T) {
+		sel := func(topics []string, existing map[string][]byte) registry.GrantResult {
+			t.Helper()
+			res, err := d.GrantAccess(ctx, registry.GrantRequest{
+				BySelector: true, BucketyNames: topics,
+				AccessNamespace: run + "-idp", AccessName: "user-states", Role: "Writer",
+				ExistingSecretData: existing,
+			})
+			if err != nil {
+				t.Fatalf("GrantAccess %v: %v", topics, err)
+			}
+			principals["selector"] = res.Principal
+			return res
+		}
+		both := []string{other, topic}
+		slices.Sort(both)
+		res := sel(both, nil)
+		if _, ok := res.SecretData["topic"]; ok || res.Principal != "User:"+run+"-idp.user-states" {
+			t.Errorf("selector Secret keys %v, principal %s", keys(res.SecretData), res.Principal)
+		}
+		if got, want := aclsOf(t, d, res.Principal), aclStrings(wantTopicsACLs(both, "Writer", "")); !slices.Equal(got, want) {
+			t.Errorf("ACLs %v, want %v", got, want)
+		}
+		for _, tp := range both {
+			if err := produce(ctx, clientFor(t, res.SecretData), tp, "from-selector"); err != nil {
+				t.Errorf("produce to %s: %v", tp, err)
+			}
+		}
+
+		// other is withdrawn.
+		again := sel([]string{topic}, res.SecretData)
+		if again.Minted || string(again.SecretData["password"]) != string(res.SecretData["password"]) {
+			t.Error("a regrant with fewer topics minted a new password")
+		}
+		eventually(t, "produce to the withdrawn topic refused", func() error {
+			err := produce(ctx, clientFor(t, res.SecretData), other, "x")
+			if errors.Is(err, kerr.TopicAuthorizationFailed) {
+				return nil
+			}
+			return fmt.Errorf("produce to %s: %v, want TOPIC_AUTHORIZATION_FAILED", other, err)
+		})
+		if err := produce(ctx, clientFor(t, res.SecretData), topic, "still-granted"); err != nil {
+			t.Errorf("produce to the topic still granted: %v", err)
+		}
+
+		// Nothing matches: no topic ACLs, and the credential still
+		// logs in, for the client to keep running until one does.
+		sel(nil, res.SecretData)
+		if got := aclsOf(t, d, res.Principal); len(got) != 0 {
+			t.Errorf("ACLs with no topics: %v", got)
+		}
+		// An idempotent producer with WRITE on no topic is refused at
+		// InitProducerId, before the topic (KIP-679).
+		eventually(t, "produce refused with no topics", func() error {
+			err := produce(ctx, clientFor(t, res.SecretData), topic, "x")
+			if errors.Is(err, kerr.TopicAuthorizationFailed) || errors.Is(err, kerr.ClusterAuthorizationFailed) {
+				return nil
+			}
+			return fmt.Errorf("produce: %v, want an authorization failure", err)
+		})
+		if err := clientFor(t, res.SecretData).Ping(ctx); err != nil {
+			t.Errorf("login with no topics granted: %v", err)
+		}
+
+		if err := d.RevokeAccess(ctx, res.Principal); err != nil {
+			t.Fatal(err)
+		}
+		delete(principals, "selector")
+		eventually(t, "login refused after revoking the selector access", func() error { return refusedLogin(ctx, clientFor(t, res.SecretData)) })
 	})
 
 	if protocol == protocolSASLSSL {
