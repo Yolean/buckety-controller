@@ -239,3 +239,71 @@ func TestImplicitLabelDoesNotUnblockDelete(t *testing.T) {
 		t.Errorf("own implicit access not deleted: %v", err)
 	}
 }
+
+// An access in the Buckety's namespace that carries the implicit
+// label without the Buckety's controller reference is an explicit
+// access: no implicit access is created beside it, and it is neither
+// updated to defaultAccess's role nor reclaimed when defaultAccess
+// goes, as the Buckety's own implicit access would be.
+func TestLabelOnlyAccessIsExplicit(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucketyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bky := &bucketyv1.Buckety{
+		ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "platform", UID: "uid-b"},
+		Spec: bucketyv1.BucketySpec{
+			Backend:       "be",
+			DefaultAccess: &bucketyv1.DefaultAccess{Role: bucketyv1.RoleWriter, CredentialsSecretName: "events-topic"},
+		},
+	}
+	labelOnly := &bucketyv1.BucketyAccess{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "events", Namespace: "platform",
+			Labels: map[string]string{bucketyv1.LabelImplicit: "true"},
+		},
+		Spec: bucketyv1.BucketyAccessSpec{
+			BucketyRef:            bucketyv1.BucketyRef{Name: "events"},
+			CredentialsSecretName: "events-topic",
+			Role:                  bucketyv1.RoleReader,
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bky, labelOnly).Build()
+	r := &Reconciler{Client: cl, Scheme: scheme}
+	key := types.NamespacedName{Namespace: "platform", Name: "events"}
+	unchanged := func(step string) {
+		t.Helper()
+		var got bucketyv1.BucketyAccess
+		if err := cl.Get(ctx, key, &got); err != nil {
+			t.Fatalf("%s: label-only access gone: %v", step, err)
+		}
+		if got.Spec.Role != bucketyv1.RoleReader || got.ResourceVersion != labelOnly.ResourceVersion || !got.DeletionTimestamp.IsZero() {
+			t.Errorf("%s: label-only access changed: role %s, resourceVersion %s -> %s", step, got.Spec.Role, labelOnly.ResourceVersion, got.ResourceVersion)
+		}
+		var list bucketyv1.BucketyAccessList
+		if err := cl.List(ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Items) != 1 {
+			t.Errorf("%s: %d accesses, want the label-only one alone", step, len(list.Items))
+		}
+	}
+	if err := cl.Get(ctx, key, labelOnly); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.reconcileImplicitAccess(ctx, bky); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("defaultAccess with another role")
+
+	bky.Spec.DefaultAccess = nil
+	if err := r.reconcileImplicitAccess(ctx, bky); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("defaultAccess removed")
+}

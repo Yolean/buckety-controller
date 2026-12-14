@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
 )
@@ -122,5 +124,126 @@ func TestRefersAndSelector(t *testing.T) {
 	}
 	if _, err := Selector(same); err == nil {
 		t.Error("Selector of a bucketyRef access")
+	}
+}
+
+func controllerRef(apiVersion, kind, name, uid string, controller bool) metav1.OwnerReference {
+	return metav1.OwnerReference{APIVersion: apiVersion, Kind: kind, Name: name, UID: types.UID(uid), Controller: ptr.To(controller)}
+}
+
+// implicitAccess has the shape of the access the Buckety controller
+// writes for defaultAccess of platform/events.
+func implicitAccess() *bucketyv1.BucketyAccess {
+	return &bucketyv1.BucketyAccess{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "events", Namespace: "platform",
+			Labels:          map[string]string{bucketyv1.LabelImplicit: "true"},
+			OwnerReferences: []metav1.OwnerReference{controllerRef(bucketyv1.GroupVersion.String(), "Buckety", "events", "uid-b", true)},
+		},
+		Spec: bucketyv1.BucketyAccessSpec{BucketyRef: bucketyv1.BucketyRef{Name: "events"}},
+	}
+}
+
+func TestClaimsImplicit(t *testing.T) {
+	cases := map[string]struct {
+		edit func(*bucketyv1.BucketyAccess)
+		want bool
+	}{
+		"as the controller writes it": {func(*bucketyv1.BucketyAccess) {}, true},
+		"explicit own namespace":      {func(a *bucketyv1.BucketyAccess) { a.Spec.BucketyRef.Namespace = "platform" }, true},
+		"no label":                    {func(a *bucketyv1.BucketyAccess) { a.Labels = nil }, false},
+		"label not true":              {func(a *bucketyv1.BucketyAccess) { a.Labels[bucketyv1.LabelImplicit] = "yes" }, false},
+		"no owner":                    {func(a *bucketyv1.BucketyAccess) { a.OwnerReferences = nil }, false},
+		"owner not controller": {func(a *bucketyv1.BucketyAccess) {
+			a.OwnerReferences[0].Controller = ptr.To(false)
+		}, false},
+		"owner controller unset": {func(a *bucketyv1.BucketyAccess) { a.OwnerReferences[0].Controller = nil }, false},
+		"wrong kind": {func(a *bucketyv1.BucketyAccess) {
+			a.OwnerReferences[0].Kind = "BucketyAccess"
+		}, false},
+		"wrong api group": {func(a *bucketyv1.BucketyAccess) {
+			a.OwnerReferences[0].APIVersion = "example.com/v1alpha1"
+		}, false},
+		"group as a prefix of another": {func(a *bucketyv1.BucketyAccess) {
+			a.OwnerReferences[0].APIVersion = bucketyv1.GroupName + ".example.com/v1alpha1"
+		}, false},
+		"owner names another Buckety": {func(a *bucketyv1.BucketyAccess) { a.OwnerReferences[0].Name = "other" }, false},
+		"ref into another namespace":  {func(a *bucketyv1.BucketyAccess) { a.Spec.BucketyRef.Namespace = "site-a" }, false},
+		"in another namespace": {func(a *bucketyv1.BucketyAccess) {
+			a.Namespace = "site-a"
+			a.Spec.BucketyRef.Namespace = "platform"
+		}, false},
+		"selector access": {func(a *bucketyv1.BucketyAccess) {
+			a.Spec.BucketyRef = bucketyv1.BucketyRef{}
+			a.Spec.BucketySelector = &metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}
+			a.Spec.Backend = "stream"
+		}, false},
+		"selector access with a ref name": {func(a *bucketyv1.BucketyAccess) {
+			a.Spec.BucketySelector = &metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}
+		}, false},
+	}
+	for name, c := range cases {
+		a := implicitAccess()
+		c.edit(a)
+		if got := ClaimsImplicit(a); got != c.want {
+			t.Errorf("%s: ClaimsImplicit %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestImplicitOf(t *testing.T) {
+	bky := shared("platform")
+	bky.UID = "uid-b"
+	cases := map[string]struct {
+		edit func(*bucketyv1.BucketyAccess)
+		want bool
+	}{
+		"owned by the Buckety": {func(*bucketyv1.BucketyAccess) {}, true},
+		"no label":             {func(a *bucketyv1.BucketyAccess) { a.Labels = nil }, false},
+		"label only":           {func(a *bucketyv1.BucketyAccess) { a.OwnerReferences = nil }, false},
+		"owner not controller": {func(a *bucketyv1.BucketyAccess) {
+			a.OwnerReferences[0].Controller = ptr.To(false)
+		}, false},
+		// A Buckety deleted and created again under the same name.
+		"owned by an earlier Buckety": {func(a *bucketyv1.BucketyAccess) { a.OwnerReferences[0].UID = "uid-old" }, false},
+		"in another namespace": {func(a *bucketyv1.BucketyAccess) {
+			a.Namespace = "site-a"
+			a.Spec.BucketyRef.Namespace = "platform"
+		}, false},
+		"names another Buckety": {func(a *bucketyv1.BucketyAccess) { a.Spec.BucketyRef.Name = "other" }, false},
+		"selector access": {func(a *bucketyv1.BucketyAccess) {
+			a.Spec.BucketyRef = bucketyv1.BucketyRef{}
+			a.Spec.BucketySelector = &metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}
+		}, false},
+	}
+	for name, c := range cases {
+		a := implicitAccess()
+		c.edit(a)
+		if got := ImplicitOf(a, bky); got != c.want {
+			t.Errorf("%s: ImplicitOf %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestExcluded(t *testing.T) {
+	a := &bucketyv1.BucketyAccess{Status: bucketyv1.BucketyAccessStatus{
+		Grants:   []bucketyv1.Grant{{Namespace: "site-a", Name: "granted", Resource: "r"}},
+		Excluded: []bucketyv1.Exclusion{{Namespace: "site-b", Name: "events", Reason: "NotShared"}},
+	}}
+	for _, c := range []struct {
+		namespace, name string
+		want            bool
+	}{
+		{"site-b", "events", true},
+		{"site-a", "events", false},
+		{"site-b", "other", false},
+		{"site-a", "granted", false},
+	} {
+		if got := Excluded(a, c.namespace, c.name); got != c.want {
+			t.Errorf("Excluded(%s/%s) %v, want %v", c.namespace, c.name, got, c.want)
+		}
+	}
+	if Excluded(&bucketyv1.BucketyAccess{}, "site-b", "events") {
+		t.Error("Excluded with an empty status")
 	}
 }
