@@ -283,6 +283,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if notAllowed != nil {
 			return r.surfaceNameNotAllowed(ctx, &bky, baseBky, notAllowed)
 		}
+		// Cleared here, not only after stamping: a refused adoption
+		// or a failed inspection patches status before that.
+		meta.RemoveStatusCondition(&bky.Status.Conditions, "NameNotAllowed")
 		// Adoption gate (SPEC §Adoption): before claiming the name,
 		// find out whether the backend resource already exists and
 		// whether it holds content. The decision freezes into
