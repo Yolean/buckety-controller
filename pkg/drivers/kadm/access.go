@@ -90,6 +90,10 @@ func (d *Driver) NamePrefixesRequired() string {
 // shared connection details like any other.
 func (d *Driver) SupportsSelector() bool { return true }
 
+// RestoresFromSecret: GrantAccess recreates a revoked user with the
+// password of the access's Secret.
+func (d *Driver) RestoresFromSecret() bool { return true }
+
 // GrantAccess returns the Secret payload for a BucketyAccess.
 //
 // Without securityProtocol: bootstrap and topic, the same for every

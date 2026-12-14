@@ -281,6 +281,19 @@ func SupportsSelector(d Driver) bool {
 	return ok && s.SupportsSelector()
 }
 
+// RestoresFromSecret reports whether d, handed ExistingSecretData,
+// recreates a principal that RevokeAccess removed, so the credential
+// the Secret carries works again (a user with the Secret's password).
+// A revoked principal of a driver without it is gone for good (a gcs
+// service account key): the reconciler then deletes the Secret along
+// with the revocation, so that access resuming mints a new one.
+// Drivers opt in with the optional capability RestoresFromSecret()
+// bool.
+func RestoresFromSecret(d Driver) bool {
+	s, ok := d.(interface{ RestoresFromSecret() bool })
+	return ok && s.RestoresFromSecret()
+}
+
 // AccessRequest identifies a BucketyAccess for validation: the
 // namespace and name it lives under, its role (the CRD defaults it
 // to ReadWrite) and its parameters.

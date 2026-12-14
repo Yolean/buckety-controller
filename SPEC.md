@@ -449,10 +449,9 @@ names on its own, from a template or its tenant list;
 cross-namespace `bucketyRef` that no entry admits, when the Buckety
 exists; otherwise the reconciler decides, before every grant. A
 `bucketyRef` access that is no longer admitted (an entry or a
-namespace label withdrawn) has its principal revoked, turns
-`Ready=False` with reason `NotShared`, and keeps its Secret, so the
-same credential works again if it is admitted again, as for
-`NameNotAllowed`. The name check of *Allowed name prefixes* applies
+namespace label withdrawn) has its principal revoked and turns
+`Ready=False` with reason `NotShared`. Its Secret is handled as for
+`NameNotAllowed` (*Allowed name prefixes*). The name check of *Allowed name prefixes* applies
 to the Buckety's namespace, whichever namespace the access is in.
 
 **Deletion.** A `bucketyRef` access in another namespace blocks the
@@ -511,13 +510,19 @@ its Namespace's annotation `buckety.yolean.se/allowed-name-prefixes`
 re-checks every pass, since the annotation can be withdrawn, and
 then sets `NameNotAllowed=True` and `Ready=False`, keeps the
 backend resource (also under `retentionPolicy: Delete`) without
-reconciling it, and revokes its accesses' principals while keeping
-their Secrets. An empty list allows only annotated prefixes;
-without the key names are unrestricted. A driver may require the
+reconciling it, and revokes its accesses' principals. An access
+keeps its Secret when its driver recreates the revoked principal
+from it (kadm and mysql users, with the Secret's password), so the
+same credential works again when the name is allowed again. A
+revoked credential that cannot come back (a gcs service account key)
+is deleted with its Secret, and resuming mints a new one. An empty
+list allows only annotated prefixes; without the key names are
+unrestricted. A driver may require the
 key (kadm with `securityProtocol`, whose per-access ACLs isolate
 nothing without it): the controller then refuses to start without
-it. Namespaces are read and
-watched only when some backend sets the key.
+it. Namespaces are read for this check only when some backend sets
+the key; they are watched regardless, for `sharedWith` (*Sharing
+across namespaces*).
 
 Each backend carries its own `defaults` map because a single
 cluster can sit in front of backing services in different zones

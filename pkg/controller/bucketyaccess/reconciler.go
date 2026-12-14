@@ -236,8 +236,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// A Buckety whose name its namespace may no longer use (the
 	// annotation that allowed it was withdrawn) keeps its backend
 	// resource, but no access to it: the principal is revoked and
-	// forgotten, and the Secret stays, so that the grant resumes with
-	// the same credential if the name is allowed again. Checked
+	// forgotten (see revokeWithReason for the Secret). Checked
 	// before the Ready wait, since such a Buckety is not Ready. The
 	// name belongs to the Buckety's namespace, which for a shared
 	// Buckety is not the access's.
@@ -256,8 +255,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// A Buckety in another namespace must admit this access through
 	// its sharedWith, on every pass: an entry or a namespace label
-	// can be withdrawn. Not admitted, the principal is revoked and
-	// the Secret kept, as for a name no longer allowed.
+	// can be withdrawn. Not admitted, the principal is revoked, as
+	// for a name no longer allowed.
 	if bky.Namespace != access.Namespace {
 		admitted, err := r.admitted(ctx, &access, &bky)
 		if err != nil {
@@ -567,8 +566,13 @@ func (r *Reconciler) grant(ctx context.Context, req ctrl.Request, access, baseAc
 // revokeWithReason revokes the access's principal, because its
 // Buckety's name is outside the namespace's allowed prefixes
 // (NameNotAllowed) or the Buckety no longer shares with it
-// (NotShared). The Secret is kept, so that the same credential
-// works again when the grant resumes.
+// (NotShared). The Secret is kept when the driver restores the
+// revoked principal from it (registry.RestoresFromSecret), so that
+// the same credential works again when the grant resumes. Otherwise
+// a revoked credential minted for the access is dead, and handed back
+// as ExistingSecretData it could pass for a live one: the Secret is
+// deleted, before status forgets the principal, and resuming mints a
+// new credential.
 func (r *Reconciler) revokeWithReason(ctx context.Context, access, base *bucketyv1.BucketyAccess, backend config.Backend, reason, msg string) (ctrl.Result, error) {
 	if p := access.Status.Principal; p != "" {
 		if err := backend.Driver.RevokeAccess(ctx, p); err != nil {
@@ -577,6 +581,15 @@ func (r *Reconciler) revokeWithReason(ctx context.Context, access, base *buckety
 			return ctrl.Result{}, err
 		}
 		log.FromContext(ctx).Info("principal revoked", "principal", p, "reason", reason, "message", msg)
+		if access.Status.PrincipalRevocable && !registry.RestoresFromSecret(backend.Driver) {
+			deleted, err := r.deleteOwnedSecret(ctx, access)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if deleted {
+				msg += fmt.Sprintf("; secret %q deleted with the revoked credential, a new one is minted if access resumes", access.Spec.CredentialsSecretName)
+			}
+		}
 		access.Status.Principal = ""
 		access.Status.PrincipalRevocable = false
 	}
@@ -585,6 +598,23 @@ func (r *Reconciler) revokeWithReason(ctx context.Context, access, base *buckety
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
+}
+
+// deleteOwnedSecret deletes the access's credentials Secret if the
+// access controls it, and reports whether one was deleted.
+func (r *Reconciler) deleteOwnedSecret(ctx context.Context, access *bucketyv1.BucketyAccess) (bool, error) {
+	var secret corev1.Secret
+	err := r.liveReader().Get(ctx, types.NamespacedName{Namespace: access.Namespace, Name: access.Spec.CredentialsSecretName}, &secret)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&secret, access)) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := r.Delete(ctx, &secret, client.Preconditions{UID: &secret.UID}); err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	return true, nil
 }
 
 // writeSecret creates or updates the access's credentials Secret

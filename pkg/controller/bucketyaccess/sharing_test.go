@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -89,7 +90,7 @@ func TestCrossNamespaceAccess(t *testing.T) {
 		Build()
 	rec := &grantRecorder{principal: "User:site-a.events-reader", minted: true, data: map[string][]byte{"topic": []byte("platform.events")}}
 	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
-		"be": {Name: "be", Driver: rec, AllowedNamePrefixes: []string{"${namespace}."}},
+		"be": {Name: "be", Driver: restoringRecorder{rec}, AllowedNamePrefixes: []string{"${namespace}."}},
 	}}}
 
 	if _, err := r.Reconcile(ctx, reconcilerRequest("site-a", "events-reader")); err != nil {
@@ -107,7 +108,8 @@ func TestCrossNamespaceAccess(t *testing.T) {
 		t.Fatalf("Secret in the access's namespace: %v", err)
 	}
 
-	// The entry is withdrawn: revoked, Secret kept.
+	// The entry is withdrawn: revoked, Secret kept for the driver to
+	// restore the principal from.
 	bky.Spec.SharedWith = nil
 	if err := cl.Update(ctx, bky); err != nil {
 		t.Fatal(err)
@@ -138,7 +140,10 @@ func TestCrossNamespaceAccess(t *testing.T) {
 	}
 	got = getAccess(t, cl, "site-a", "events-reader")
 	if len(rec.revoked) != 1 || rec.req == nil || readyReason(got) != "True/SecretMinted" {
-		t.Errorf("after a live admission: revoked %v, granted %v, status %+v", rec.revoked, rec.req != nil, got.Status)
+		t.Fatalf("after a live admission: revoked %v, granted %v, status %+v", rec.revoked, rec.req != nil, got.Status)
+	}
+	if string(rec.req.ExistingSecretData["topic"]) != "platform.events" {
+		t.Errorf("the kept Secret was not handed to the driver to restore: %v", rec.req.ExistingSecretData)
 	}
 
 	// The namespace loses its label (cache and API server agree).
@@ -155,6 +160,88 @@ func TestCrossNamespaceAccess(t *testing.T) {
 	}
 	if got = getAccess(t, cl, "site-a", "events-reader"); readyReason(got) != "False/NotShared" || len(rec.revoked) != 2 {
 		t.Errorf("after the label went: revoked %v, status %+v", rec.revoked, got.Status)
+	}
+}
+
+// restoringRecorder recreates a revoked principal from the Secret,
+// like kadm and mysql.
+type restoringRecorder struct{ *grantRecorder }
+
+func (restoringRecorder) RestoresFromSecret() bool { return true }
+
+// A revoked credential that the driver cannot recreate (a gcs
+// service account key) is dead: its Secret goes with the revocation,
+// so that re-admission mints a new credential instead of handing the
+// dead one back to the driver as ExistingSecretData.
+func TestRevokedCredentialReMinted(t *testing.T) {
+	ctx := context.Background()
+	scheme := sharingScheme(t)
+	bky := readyTopic("platform", "events", nil, shareWith(map[string]string{"tenant": "true"}, bucketyv1.RoleReader))
+	access := &bucketyv1.BucketyAccess{
+		ObjectMeta: metav1.ObjectMeta{Name: "events-reader", Namespace: "site-a", UID: "uid-r", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+		Spec: bucketyv1.BucketyAccessSpec{
+			BucketyRef:            bucketyv1.BucketyRef{Name: "events", Namespace: "platform"},
+			CredentialsSecretName: "events-reader", Role: bucketyv1.RoleReader,
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(ns("platform", nil), ns("site-a", map[string]string{"tenant": "true"}), bky, access).
+		WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+		Build()
+	rec := &grantRecorder{principal: "projects/p/serviceAccounts/sa/keys/k1", minted: true, data: map[string][]byte{"serviceAccountKey": []byte("k1")}}
+	r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
+		"be": {Name: "be", Driver: rec},
+	}}}
+	secretKey := types.NamespacedName{Namespace: "site-a", Name: "events-reader"}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("site-a", "events-reader")); err != nil {
+		t.Fatal(err)
+	}
+	var secret corev1.Secret
+	if err := cl.Get(ctx, secretKey, &secret); err != nil {
+		t.Fatalf("Secret not written: %v", err)
+	}
+
+	bky.Spec.SharedWith = nil
+	if err := cl.Update(ctx, bky); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("site-a", "events-reader")); err != nil {
+		t.Fatal(err)
+	}
+	got := getAccess(t, cl, "site-a", "events-reader")
+	if !slices.Equal(rec.revoked, []string{"projects/p/serviceAccounts/sa/keys/k1"}) || readyReason(got) != "False/NotShared" || got.Status.Principal != "" {
+		t.Fatalf("revoked %v, status %+v", rec.revoked, got.Status)
+	}
+	if err := cl.Get(ctx, secretKey, &secret); !apierrors.IsNotFound(err) {
+		t.Errorf("Secret with the revoked credential kept: %v", err)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, "Ready"); c == nil || !strings.Contains(c.Message, "a new one is minted if access resumes") {
+		t.Errorf("message: %+v", c)
+	}
+
+	// Admitted again: the driver is asked for a new credential.
+	bky.Spec.SharedWith = []bucketyv1.SharedWith{shareWith(map[string]string{"tenant": "true"}, bucketyv1.RoleReader)}
+	if err := cl.Update(ctx, bky); err != nil {
+		t.Fatal(err)
+	}
+	rec.req = nil
+	rec.principal = "projects/p/serviceAccounts/sa/keys/k2"
+	rec.data = map[string][]byte{"serviceAccountKey": []byte("k2")}
+	if _, err := r.Reconcile(ctx, reconcilerRequest("site-a", "events-reader")); err != nil {
+		t.Fatal(err)
+	}
+	if rec.req == nil || rec.req.ExistingSecretData != nil {
+		t.Fatalf("re-admission handed the driver %v, want no existing data", rec.req)
+	}
+	got = getAccess(t, cl, "site-a", "events-reader")
+	if readyReason(got) != "True/SecretMinted" || got.Status.Principal != "projects/p/serviceAccounts/sa/keys/k2" {
+		t.Errorf("status %+v", got.Status)
+	}
+	if err := cl.Get(ctx, secretKey, &secret); err != nil || string(secret.Data["serviceAccountKey"]) != "k2" {
+		t.Errorf("Secret after re-admission: %v %v", err, secret.Data)
+	}
+	if len(rec.revoked) != 1 {
+		t.Errorf("revoked again: %v", rec.revoked)
 	}
 }
 
