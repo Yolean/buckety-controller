@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // turbo runs the tasks in turbo.json through the scripts in package.json
@@ -102,6 +104,44 @@ func loadPackage(t *testing.T) packageJSON {
 // the pnpm versions package.json accepts, as devEngines.packageManager
 const pnpmRange = ">=12.16.1 <13"
 
+// checkPnpmLock fails unless raw is the pnpm-lock.yaml pnpm 12 writes for
+// a project without dependencies: a document with pnpm itself under the
+// root importer's packageManagerDependencies, specified as versionRange,
+// and the project's document, which pnpm install adds and without which
+// the next pnpm install rewrites the file.
+func checkPnpmLock(t *testing.T, raw []byte, versionRange string) {
+	t.Helper()
+	type lockDoc struct {
+		LockfileVersion string `json:"lockfileVersion"`
+		Importers       map[string]struct {
+			PackageManagerDependencies map[string]struct {
+				Specifier string `json:"specifier"`
+			} `json:"packageManagerDependencies"`
+		} `json:"importers"`
+	}
+	var docs []lockDoc
+	for _, d := range strings.Split(string(raw), "\n---\n") {
+		d = strings.TrimPrefix(d, "---\n")
+		if strings.TrimSpace(d) == "" {
+			continue
+		}
+		var doc lockDoc
+		if err := yaml.Unmarshal([]byte(d), &doc); err != nil {
+			t.Fatalf("pnpm-lock.yaml: %v", err)
+		}
+		docs = append(docs, doc)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("pnpm-lock.yaml has %d documents, want pnpm's and the project's", len(docs))
+	}
+	if got := docs[0].Importers["."].PackageManagerDependencies["pnpm"].Specifier; got != versionRange {
+		t.Errorf("pnpm-lock.yaml records pnpm %q, want %q", got, versionRange)
+	}
+	if _, ok := docs[1].Importers["."]; !ok || docs[1].LockfileVersion == "" {
+		t.Errorf("pnpm-lock.yaml lacks the project's document, which pnpm install writes")
+	}
+}
+
 func TestTurboContract_TasksHaveScripts(t *testing.T) {
 	cfg := loadTurbo(t)
 	pkg := loadPackage(t)
@@ -122,9 +162,7 @@ func TestTurboContract_TasksHaveScripts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(lock), "specifier: '"+pnpmRange+"'") {
-		t.Errorf("pnpm-lock.yaml does not record pnpm %s", pnpmRange)
-	}
+	checkPnpmLock(t, lock, pnpmRange)
 	if len(cfg.Tasks) == 0 {
 		t.Fatal("turbo.json has no tasks")
 	}
