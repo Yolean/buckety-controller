@@ -74,24 +74,32 @@ func loadTurbo(t *testing.T) turboConfig {
 	return c
 }
 
-func loadPackageScripts(t *testing.T) map[string]string {
+type packageJSON struct {
+	PackageManager string            `json:"packageManager"`
+	Scripts        map[string]string `json:"scripts"`
+}
+
+func loadPackage(t *testing.T) packageJSON {
 	t.Helper()
 	raw, err := os.ReadFile(repoFile("package.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var p struct {
-		Scripts map[string]string `json:"scripts"`
-	}
+	var p packageJSON
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("package.json: %v", err)
 	}
-	return p.Scripts
+	return p
 }
 
 func TestTurboContract_TasksHaveScripts(t *testing.T) {
 	cfg := loadTurbo(t)
-	scripts := loadPackageScripts(t)
+	pkg := loadPackage(t)
+	scripts := pkg.Scripts
+	// turbo refuses a package.json without it, and runs the scripts with it
+	if !strings.HasPrefix(pkg.PackageManager, "npm@") {
+		t.Errorf("package.json packageManager %q, want npm@<version>", pkg.PackageManager)
+	}
 	if len(cfg.Tasks) == 0 {
 		t.Fatal("turbo.json has no tasks")
 	}
@@ -117,13 +125,33 @@ func TestTurboContract_TasksHaveScripts(t *testing.T) {
 			t.Errorf("package.json script %q is not a turbo task", name)
 		}
 	}
-	for _, step := range []string{"go vet ./...", "go test ./...", "go run ./scripts/gen-cr-schemas", "git diff --exit-code -- schema/"} {
-		if !strings.Contains(scripts["checks"], step) {
-			t.Errorf("checks script %q does not run %s, as CI does", scripts["checks"], step)
-		}
+	if got, want := scripts["checks"], "go vet ./... && go test ./... && go run ./scripts/gen-cr-schemas && scripts/schemas-committed.sh"; got != want {
+		t.Errorf("checks script %q, want %q, as CI's e2e job runs them", got, want)
+	}
+	if got := scripts["compile"]; got != "go build ./..." {
+		t.Errorf("compile script %q, want go build ./...", got)
 	}
 	if got := scripts["contain"]; got != "scripts/contain.sh" {
 		t.Errorf("contain script %q, want scripts/contain.sh", got)
+	}
+}
+
+// turbo's strict env mode hands a task only what turbo.json names: the Go
+// settings, or go builds with other caches, modules or toolchain, and the
+// registry credentials crane pushes with.
+func TestTurboContract_GlobalPassThroughEnv(t *testing.T) {
+	cfg := loadTurbo(t)
+	for _, name := range []string{
+		"GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB",
+		"GOPRIVATE", "GONOSUMDB", "TMPDIR", "DOCKER_CONFIG",
+	} {
+		found := false
+		for _, p := range cfg.GlobalPassThroughEnv {
+			found = found || p == name
+		}
+		if !found {
+			t.Errorf("globalPassThroughEnv %v lacks %s", cfg.GlobalPassThroughEnv, name)
+		}
 	}
 }
 
@@ -162,16 +190,17 @@ func TestTurboContract_ContainOutputs(t *testing.T) {
 // stubs for scripts/contain.sh: each records its call in $STUB_LOG.
 // go answers `go mod edit -json` with $STUB_TOOLCHAIN as the toolchain
 // line, yq the release pin's newTag and digest with $STUB_TAG and
-// $STUB_PINNED, and build-image.sh prints $STUB_BUILT as the digest.
+// $STUB_PINNED when asked for them in deploy/kustomize/release, and
+// build-image.sh prints $STUB_BUILT as the digest.
 var containStubs = map[string]string{
 	"go": `if [ "$1 $2 $3" = "mod edit -json" ]; then
   if [ -n "$STUB_TOOLCHAIN" ]; then printf '{"Go":"1.27.0","Toolchain":"%s"}\n' "$STUB_TOOLCHAIN"; else echo '{"Go":"1.27.0"}'; fi
 else echo "go $*" >> "$STUB_LOG"; exit 1; fi`,
 	"jq": `read -r in
 case "$in" in (*'"Toolchain":"'*) t=${in#*'"Toolchain":"'}; echo "${t%%'"'*}" ;; esac`,
-	"yq": `case "$1" in
-  (*'.newTag'*) echo "$STUB_TAG" ;;
-  (*'.digest'*) echo "$STUB_PINNED" ;;
+	"yq": `case "$2|$1" in
+  ('deploy/kustomize/release/kustomization.yaml|.images[] | select(.name == "ghcr.io/yolean/buckety-controller") | .newTag') echo "$STUB_TAG" ;;
+  ('deploy/kustomize/release/kustomization.yaml|.images[] | select(.name == "ghcr.io/yolean/buckety-controller") | .digest') echo "$STUB_PINNED" ;;
   (*) echo "yq $*" >> "$STUB_LOG"; exit 1 ;;
 esac`,
 	"contain": `echo "contain $*" >> "$STUB_LOG"`,
@@ -265,6 +294,7 @@ func TestContainScript(t *testing.T) {
 		{"the pin, pushed to IMAGE", with("IMAGE", image), "", true,
 			build + "crane push target/oci " + image + "\n"},
 		{"the pin, IMAGE unset", with(), "", true, build},
+		{"the toolchain line over the caller's GOTOOLCHAIN", with("GOTOOLCHAIN", "local"), "", true, build},
 		{"another digest is not pushed", with("IMAGE", image, "STUB_BUILT", other), "", false, build},
 		{"IMAGE without crane stops before the build", with("IMAGE", image), "crane", false, ""},
 		{"no contain stops before the build", with(), "contain", false, ""},
@@ -279,6 +309,125 @@ func TestContainScript(t *testing.T) {
 			}
 			if calls != c.calls {
 				t.Errorf("calls:\n%s\nwant:\n%s\noutput:\n%s", calls, c.calls, out)
+			}
+		})
+	}
+}
+
+// schemaRepo is a git repository in a directory of its own with a copy of
+// scripts/schemas-committed.sh, schema/a.json committed and *.ignored
+// under schema/ in .gitignore. git runs without the user's or the
+// system's config.
+type schemaRepo struct {
+	t   *testing.T
+	dir string
+	git string
+	env []string
+}
+
+func newSchemaRepo(t *testing.T) *schemaRepo {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not on PATH")
+	}
+	dir := t.TempDir()
+	r := &schemaRepo{t: t, dir: dir, git: git, env: []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
+	}}
+	src, err := os.ReadFile(repoFile("scripts", "schemas-committed.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write("scripts/schemas-committed.sh", string(src))
+	if err := os.Chmod(filepath.Join(dir, "scripts", "schemas-committed.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.write("schema/a.json", "{}\n")
+	r.write(".gitignore", "schema/*.ignored\n")
+	r.run("init", "-q")
+	r.run("add", ".")
+	r.run("commit", "-q", "-m", "schemas")
+	return r
+}
+
+func (r *schemaRepo) write(name, content string) {
+	r.t.Helper()
+	p := filepath.Join(r.dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *schemaRepo) run(args ...string) {
+	r.t.Helper()
+	cmd := exec.Command(r.git, args...)
+	cmd.Dir = r.dir
+	cmd.Env = r.env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// failLsFiles puts a git first on PATH that fails `git ls-files` and
+// runs the real git for everything else.
+func (r *schemaRepo) failLsFiles() {
+	r.t.Helper()
+	bin := filepath.Join(r.dir, ".stub")
+	stub := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" != ls-files ] || { echo 'fatal: stub ls-files' >&2; exit 128; }; done\nexec " + r.git + " \"$@\"\n"
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	r.env[0] = "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+func TestSchemasCommitted(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(r *schemaRepo)
+		ok    bool
+		says  string
+	}{
+		{"as committed", func(r *schemaRepo) {}, true, ""},
+		{"a tracked schema changed", func(r *schemaRepo) { r.write("schema/a.json", "{\"a\":1}\n") }, false, "schema/a.json"},
+		{"an untracked schema", func(r *schemaRepo) { r.write("schema/b.json", "{}\n") }, false, "schema/b.json"},
+		{"an untracked schema, status.showUntrackedFiles=no", func(r *schemaRepo) {
+			r.run("config", "status.showUntrackedFiles", "no")
+			r.write("schema/b.json", "{}\n")
+		}, false, "schema/b.json"},
+		{"a change staged", func(r *schemaRepo) {
+			r.write("schema/a.json", "{\"a\":1}\n")
+			r.run("add", "schema/a.json")
+		}, true, ""},
+		{"a new schema staged", func(r *schemaRepo) {
+			r.write("schema/b.json", "{}\n")
+			r.run("add", "schema/b.json")
+		}, true, ""},
+		{"an ignored file", func(r *schemaRepo) { r.write("schema/b.ignored", "x\n") }, true, ""},
+		{"an untracked file elsewhere", func(r *schemaRepo) { r.write("other/b.json", "{}\n") }, true, ""},
+		{"git ls-files fails", func(r *schemaRepo) { r.failLsFiles() }, false, "stub ls-files"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newSchemaRepo(t)
+			c.setup(r)
+			cmd := exec.Command(filepath.Join(r.dir, "scripts", "schemas-committed.sh"))
+			cmd.Dir = r.dir
+			cmd.Env = r.env
+			out, err := cmd.CombinedOutput()
+			if c.ok != (err == nil) {
+				t.Errorf("exit: %v, want success %v\n%s", err, c.ok, out)
+			}
+			if !strings.Contains(string(out), c.says) {
+				t.Errorf("output does not name %q:\n%s", c.says, out)
 			}
 		})
 	}
