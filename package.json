@@ -4,7 +4,7 @@
   "description": "Tasks for turbo only, run with a standalone turbo binary on PATH; Go needs no dependencies here. packageManager is required by turbo, and its binary (npm) must be on PATH to run the scripts.",
   "packageManager": "npm@10.9.2",
   "scripts": {
-    "checks": "go vet ./... && go test ./... && go run ./scripts/gen-cr-schemas && git diff --exit-code -- schema/",
+    "checks": "go vet ./... && go test ./... && go run ./scripts/gen-cr-schemas && git diff --exit-code -- schema/ && ! git status --porcelain -- schema/ | grep .",
     "compile": "go build ./...",
     "contain": "scripts/contain.sh"
   }

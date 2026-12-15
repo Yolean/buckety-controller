@@ -13,7 +13,8 @@
     "DOCKER_CONFIG"
   ],
   "tasks": {
-    // as CI's e2e job: vet, unit tests, and the generated CR schemas committed
+    // as CI's e2e job: vet, unit tests, and the generated CR schemas committed, untracked
+    // files under schema/ included
     "checks": {
       "cache": false,
       "outputs": []

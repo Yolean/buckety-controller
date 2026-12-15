@@ -21,6 +21,13 @@ set -euo pipefail
 here() { cd "$(dirname "${BASH_SOURCE[0]}")" && pwd; }
 cd "$(here)/.."
 
+for c in go yq jq contain; do
+  command -v "$c" >/dev/null || { echo "$c not on PATH" >&2; exit 1; }
+done
+if [[ -n "${IMAGE:-}" ]]; then
+  command -v crane >/dev/null || { echo "crane not on PATH, and IMAGE is set" >&2; exit 1; }
+fi
+
 K=deploy/kustomize/release/kustomization.yaml
 NAME=ghcr.io/yolean/buckety-controller
 T=$(yq ".images[] | select(.name == \"$NAME\") | .newTag" "$K")
