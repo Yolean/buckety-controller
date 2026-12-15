@@ -41,7 +41,7 @@ jobs:
       run: |
         set -euxo pipefail
         go run ./scripts/gen-cr-schemas
-        git diff --exit-code -- schema/
+        scripts/schemas-committed.sh
 
     - name: Install k3d, kubectl, crane, yq
       run: |
