@@ -1,8 +1,10 @@
 {
   "name": "buckety-controller",
   "private": true,
-  "description": "Tasks for turbo only, run with a standalone turbo binary on PATH; Go needs no dependencies here. packageManager is required by turbo, and its binary (npm) must be on PATH to run the scripts.",
-  "packageManager": "npm@10.9.2",
+  "description": "Tasks for turbo only, run with a standalone turbo binary on PATH; Go needs no dependencies here. turbo runs the scripts with the pnpm on PATH, which devEngines names: one outside the range fails instead of switching or downloading itself.",
+  "devEngines": {
+    "packageManager": { "name": "pnpm", "version": ">=12.16.1 <13", "onFail": "error" }
+  },
   "scripts": {
     "checks": "go vet ./... && go test ./... && go run ./scripts/gen-cr-schemas && scripts/schemas-committed.sh",
     "compile": "go build ./...",

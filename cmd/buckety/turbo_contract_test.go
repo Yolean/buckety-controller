@@ -75,8 +75,15 @@ func loadTurbo(t *testing.T) turboConfig {
 }
 
 type packageJSON struct {
-	PackageManager string            `json:"packageManager"`
-	Scripts        map[string]string `json:"scripts"`
+	PackageManager *string `json:"packageManager"`
+	DevEngines     struct {
+		PackageManager struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+			OnFail  string `json:"onFail"`
+		} `json:"packageManager"`
+	} `json:"devEngines"`
+	Scripts map[string]string `json:"scripts"`
 }
 
 func loadPackage(t *testing.T) packageJSON {
@@ -92,13 +99,31 @@ func loadPackage(t *testing.T) packageJSON {
 	return p
 }
 
+// the pnpm versions package.json accepts, as devEngines.packageManager
+const pnpmRange = ">=12.16.1 <13"
+
 func TestTurboContract_TasksHaveScripts(t *testing.T) {
 	cfg := loadTurbo(t)
 	pkg := loadPackage(t)
 	scripts := pkg.Scripts
-	// turbo refuses a package.json without it, and runs the scripts with it
-	if !strings.HasPrefix(pkg.PackageManager, "npm@") {
-		t.Errorf("package.json packageManager %q, want npm@<version>", pkg.PackageManager)
+	// turbo runs the scripts with the package manager devEngines names; pnpm
+	// with onFail error fails outside the range instead of switching to a
+	// version of its own, which a packageManager field would make it do
+	pm := pkg.DevEngines.PackageManager
+	if pm.Name != "pnpm" || pm.Version != pnpmRange || pm.OnFail != "error" {
+		t.Errorf("package.json devEngines.packageManager %+v, want pnpm %s with onFail error", pm, pnpmRange)
+	}
+	if pkg.PackageManager != nil {
+		t.Errorf("package.json packageManager %q next to devEngines", *pkg.PackageManager)
+	}
+	// pnpm writes the lockfile on a run without one; committed, the run
+	// leaves the tree as it was
+	lock, err := os.ReadFile(repoFile("pnpm-lock.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lock), "specifier: '"+pnpmRange+"'") {
+		t.Errorf("pnpm-lock.yaml does not record pnpm %s", pnpmRange)
 	}
 	if len(cfg.Tasks) == 0 {
 		t.Fatal("turbo.json has no tasks")

@@ -17,3 +17,5 @@ go.work.sum
 
 # turbo run summaries (turbo run <task> --summarize)
 /.turbo/
+# what pnpm install writes, even without dependencies
+/node_modules/
