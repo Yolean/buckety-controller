@@ -41,7 +41,7 @@ jobs:
       run: |
         set -euxo pipefail
         go run ./scripts/gen-cr-schemas
-        git diff --exit-code -- schema/
+        scripts/schemas-committed.sh
 
     - name: Install k3d, kubectl, crane, yq
       run: |
@@ -104,21 +104,11 @@ jobs:
     - name: Set up contain
       uses: solsson/setup-contain@49cc4cce1498df8a59e88fff52c1a9b747f11f08 # v1
 
+    # scripts/contain.sh, the turbo task contain without IMAGE: the build
+    # into target/oci with the pin's tag, failing unless the digest is the
+    # pinned one
     - name: Build controller image with pinned tag, assert the pinned digest
-      env:
-        T: ${{ steps.release.outputs.tag }}
-        PINNED: ${{ steps.release.outputs.digest }}
-      run: |
-        set -euxo pipefail
-        BUILT=$(scripts/build-image.sh "$T" ./oci)
-        if [[ "$BUILT" != "$PINNED" ]]; then
-          echo "Pinned digest in deploy/kustomize/release/kustomization.yaml" >&2
-          echo "  ${PINNED}" >&2
-          echo "does not match the digest produced by this build:" >&2
-          echo "  ${BUILT}" >&2
-          echo "Re-run scripts/bump-release.sh and commit the result." >&2
-          exit 1
-        fi
+      run: scripts/contain.sh
 
     # The driver-version scenario rotates the controller through a
     # patch-bumped and a major-bumped build of every driver.
@@ -131,7 +121,7 @@ jobs:
     - name: Run e2e harness
       env:
         IMPLEMENTATIONS: redpanda,versitygw,minio,fakegcs,mariadb
-        OCI_DIR: ./oci
+        OCI_DIR: target/oci
         # PUSH_AS reaches the k3d local registry via its host-published
         # port; CONTROLLER_IMAGE uses the same registry's in-cluster
         # hostname so node containerd can pull it.
