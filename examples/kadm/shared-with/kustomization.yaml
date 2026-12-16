@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The platform side, in the scenario namespace. The tenant
+# namespaces and their objects are made by assert.sh, since they
+# name the scenario namespace.
+resources:
+- platform.yaml

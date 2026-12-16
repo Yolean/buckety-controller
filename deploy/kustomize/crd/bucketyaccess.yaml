@@ -22,6 +22,10 @@ spec:
     - name: Buckety
       type: string
       jsonPath: .spec.bucketyRef.name
+    - name: Namespace
+      type: string
+      jsonPath: .spec.bucketyRef.namespace
+      priority: 1
     - name: Role
       type: string
       jsonPath: .spec.role
@@ -41,10 +45,16 @@ spec:
         properties:
           spec:
             type: object
-            required: [bucketyRef, credentialsSecretName]
+            required: [credentialsSecretName]
             x-kubernetes-validations:
-            - rule: "self.bucketyRef == oldSelf.bucketyRef"
+            - rule: "has(self.bucketyRef) != has(self.bucketySelector)"
+              message: "exactly one of spec.bucketyRef and spec.bucketySelector is required"
+            - rule: "has(self.bucketySelector) == has(self.backend)"
+              message: "spec.backend is required with spec.bucketySelector, and only with it"
+            - rule: "(has(self.bucketyRef) == has(oldSelf.bucketyRef)) && (!has(self.bucketyRef) || self.bucketyRef == oldSelf.bucketyRef)"
               message: "spec.bucketyRef is immutable"
+            - rule: "(has(self.backend) == has(oldSelf.backend)) && (!has(self.backend) || self.backend == oldSelf.backend)"
+              message: "spec.backend is immutable"
             - rule: "self.credentialsSecretName == oldSelf.credentialsSecretName"
               message: "spec.credentialsSecretName is immutable"
             properties:
@@ -52,13 +62,64 @@ spec:
                 type: object
                 required: [name]
                 description: |
-                  Reference to a Buckety in the same namespace.
-                  Cross-namespace references are not supported in
-                  v1alpha1.
+                  Reference to one Buckety, in this access's namespace
+                  unless namespace is set. A Buckety in another
+                  namespace must admit this access in its
+                  spec.sharedWith. Immutable.
                 properties:
                   name:
                     type: string
                     minLength: 1
+                  namespace:
+                    type: string
+                    minLength: 1
+                    maxLength: 63
+                    pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              bucketySelector:
+                type: object
+                description: |
+                  Makes this access one principal over every Buckety,
+                  in any namespace, whose labels this selector matches,
+                  that is on spec.backend and whose sharedWith admits
+                  this access's namespace and role (Bucketies in this
+                  namespace need no sharedWith). Must not be empty.
+                  Mutable. The Secret carries no resource-type key;
+                  status.grants lists the Bucketies granted. Supported
+                  by the kadm driver only.
+                x-kubernetes-map-type: atomic
+                x-kubernetes-validations:
+                - rule: "(has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)"
+                  message: "must not be empty"
+                properties:
+                  matchLabels:
+                    type: object
+                    maxProperties: 64
+                    additionalProperties:
+                      type: string
+                  matchExpressions:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      required: [key, operator]
+                      properties:
+                        key:
+                          type: string
+                        operator:
+                          type: string
+                          enum: [In, NotIn, Exists, DoesNotExist]
+                        values:
+                          type: array
+                          maxItems: 256
+                          items:
+                            type: string
+              backend:
+                type: string
+                minLength: 1
+                description: |
+                  Required with bucketySelector: the backend whose
+                  Bucketies are matched, since one credential belongs
+                  to one backend. Immutable.
               credentialsSecretName:
                 type: string
                 description: |
@@ -99,6 +160,39 @@ spec:
                   backend-side (a gcs SA key). Deletion with the
                   backend missing from config blocks only for
                   revocable principals.
+              grants:
+                type: array
+                description: |
+                  With bucketySelector: the Bucketies this access's
+                  principal was last granted.
+                items:
+                  type: object
+                  required: [namespace, name, resource]
+                  properties:
+                    namespace:
+                      type: string
+                    name:
+                      type: string
+                    resource:
+                      type: string
+                      description: The Buckety's status.backendResourceName.
+              excluded:
+                type: array
+                description: |
+                  With bucketySelector: the Bucketies the selector
+                  matches that are not granted, and why (NotShared,
+                  OtherBackend, NotProvisioned, NotReady,
+                  NameNotAllowed, Deleting).
+                items:
+                  type: object
+                  required: [namespace, name, reason]
+                  properties:
+                    namespace:
+                      type: string
+                    name:
+                      type: string
+                    reason:
+                      type: string
               conditions:
                 type: array
                 items:

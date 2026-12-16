@@ -409,6 +409,33 @@ spec:
 The full set of substitution variables and the resolution rules
 are in [`SPEC.md`](./SPEC.md#naming-templates).
 
+### Sharing across namespaces
+
+A `Buckety` can admit accesses in other namespaces with
+`spec.sharedWith`, by a label selector on the access's Namespace and
+the roles it may hold:
+
+```yaml
+spec:
+  sharedWith:
+  - namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: platform
+    roles: [Writer]
+```
+
+An access in another namespace then names it with
+`bucketyRef.namespace`, and gets its Secret, and with `mysql` or
+`kadm` with `securityProtocol` its own credential, in its own
+namespace. Or one access selects many Bucketies by label
+(`bucketySelector` with `backend`, `kadm` only): one principal and
+one Secret, granted every matching Buckety that shares with it, as
+when one producer writes each tenant's topic. Removing an entry or
+a label revokes. Select namespaces by `kubernetes.io/metadata.name`
+unless only the cluster operator can label them. See
+[`SPEC.md`](./SPEC.md#sharing-across-namespaces) and
+[`examples/kadm/shared-with/`](./examples/kadm/shared-with).
+
 ## Resources
 
 - `Buckety` — a topic / bucket / MySQL database. Selects
@@ -421,8 +448,8 @@ are in [`SPEC.md`](./SPEC.md#naming-templates).
   gets its own user, and `kadm` with `securityProtocol`, where each
   gets its own SCRAM user).
 
-Both kinds are namespaced. Cross-namespace `bucketyRef` is not
-supported in v1alpha1.
+Both kinds are namespaced. An access reaches a `Buckety` in another
+namespace only when the Buckety's `sharedWith` admits it.
 
 ## Troubleshooting
 
@@ -656,7 +683,8 @@ The full list is in [`SPEC.md`](./SPEC.md). Highlights:
 - No per-consumer credential scoping, except in the `mysql`
   driver and in `kadm` with `securityProtocol`. IAM-user minting
   is v1alpha2 work.
-- No cross-namespace `bucketyRef`.
+- No access to another namespace's `Buckety` without its
+  `sharedWith`, and no cluster-scoped access kind.
 - No hot-reload of `buckety-controller.yaml`.
 
 ## Filing issues

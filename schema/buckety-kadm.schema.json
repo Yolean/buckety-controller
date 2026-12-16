@@ -115,6 +115,78 @@
             "Delete"
           ],
           "type": "string"
+        },
+        "sharedWith": {
+          "description": "BucketyAccess objects in other namespaces this\nBuckety admits, by the access's namespace and role.\nAccesses in this Buckety's own namespace need no\nentry. An access is admitted when an entry selects\nits namespace and lists its role (ReadWrite only\nwhere listed). Removing an entry revokes the\naccesses it admitted. See SPEC.md section \"Sharing\nacross namespaces\".\n",
+          "items": {
+            "properties": {
+              "namespaceSelector": {
+                "description": "Namespaces whose accesses this entry admits, by\ntheir labels. Must not be empty. Select by\nkubernetes.io/metadata.name, which the API server\nsets, unless whoever may label the selected\nnamespaces is trusted with this Buckety.\n",
+                "properties": {
+                  "matchExpressions": {
+                    "items": {
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "operator": {
+                          "enum": [
+                            "In",
+                            "NotIn",
+                            "Exists",
+                            "DoesNotExist"
+                          ],
+                          "type": "string"
+                        },
+                        "values": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 256,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "operator"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 64,
+                    "type": "array"
+                  },
+                  "matchLabels": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "maxProperties": 64,
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "roles": {
+                "description": "Roles the selected namespaces' accesses may hold.",
+                "items": {
+                  "enum": [
+                    "Reader",
+                    "Writer",
+                    "ReadWrite"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "namespaceSelector",
+              "roles"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
         }
       },
       "required": [

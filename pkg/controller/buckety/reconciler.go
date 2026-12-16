@@ -34,6 +34,7 @@ import (
 	"github.com/Yolean/buckety-controller/pkg/controller/cadence"
 	"github.com/Yolean/buckety-controller/pkg/controller/status"
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
+	"github.com/Yolean/buckety-controller/pkg/sharing"
 )
 
 // Reconciler reconciles Buckety resources. Backends are resolved
@@ -88,9 +89,9 @@ func (r *Reconciler) surface(bky, base *bucketyv1.Buckety, typ string, st metav1
 // 5 minutes at the production cadence).
 //
 // With a backend that sets allowedNamePrefixes, an annotation change
-// on a Namespace re-checks its Bucketies at once (nameAllowed);
-// without one the controller neither watches nor reads Namespaces,
-// and needs no RBAC for them.
+// on a Namespace re-checks its Bucketies at once (nameAllowed). The
+// BucketyAccess controller watches Namespaces for their labels
+// whatever the backends, for sharedWith.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&bucketyv1.Buckety{}).
@@ -170,14 +171,16 @@ func (r *Reconciler) surfaceNameNotAllowed(ctx context.Context, bky, base *bucke
 }
 
 // accessToBuckety maps a BucketyAccess event to a reconcile request
-// for the Buckety it references in the same namespace.
+// for the Buckety its bucketyRef names, in its own namespace or
+// another. An access with bucketySelector maps to none: no Buckety
+// waits for one.
 func (r *Reconciler) accessToBuckety(_ context.Context, obj client.Object) []reconcile.Request {
 	a, ok := obj.(*bucketyv1.BucketyAccess)
-	if !ok || a.Spec.BucketyRef.Name == "" {
+	if !ok || sharing.Selects(a) || a.Spec.BucketyRef.Name == "" {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{
-		Namespace: a.Namespace, Name: a.Spec.BucketyRef.Name,
+		Namespace: sharing.RefNamespace(a), Name: a.Spec.BucketyRef.Name,
 	}}}
 }
 
@@ -463,20 +466,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) reconcileDelete(ctx context.Context, bky *bucketyv1.Buckety, backend config.Backend, unavailableReason, unavailableMsg string) (ctrl.Result, error) {
 	base := bky.DeepCopy()
 	// Block on explicit BucketyAccess children before we let the
-	// resource go. Live read: this list gates DeleteBuckety, which
-	// is irreversible, and an access created moments ago can be
-	// missing from the informer cache.
+	// resource go, including accesses in other namespaces that the
+	// Buckety shares with (named namespace/name). Live read: this
+	// list gates DeleteBuckety, which is irreversible, and an access
+	// created moments ago can be missing from the informer cache.
+	// Accesses with bucketySelector do not block: they withdraw
+	// their grant when they see the deletion.
 	accesses := &bucketyv1.BucketyAccessList{}
-	if err := r.liveReader().List(ctx, accesses, client.InNamespace(bky.Namespace)); err != nil {
+	if err := r.liveReader().List(ctx, accesses); err != nil {
 		return ctrl.Result{}, err
 	}
 	var blocking []string
-	for _, a := range accesses.Items {
-		if a.Spec.BucketyRef.Name != bky.Name {
+	for i := range accesses.Items {
+		a := &accesses.Items[i]
+		if !sharing.Refers(a, bky) {
 			continue
 		}
-		if a.Labels[bucketyv1.LabelImplicit] == "true" {
+		if sharing.ImplicitOf(a, bky) {
 			// Implicit access is GC'd via owner-ref; not a blocker.
+			continue
+		}
+		if a.Namespace != bky.Namespace {
+			blocking = append(blocking, a.Namespace+"/"+a.Name)
 			continue
 		}
 		blocking = append(blocking, a.Name)
@@ -506,7 +517,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, bky *bucketyv1.Buckety
 	// finalizer (which performs the revocation) to finish.
 	for i := range accesses.Items {
 		a := &accesses.Items[i]
-		if a.Spec.BucketyRef.Name != bky.Name || a.Labels[bucketyv1.LabelImplicit] != "true" {
+		if !sharing.ImplicitOf(a, bky) {
 			continue
 		}
 		if a.DeletionTimestamp.IsZero() {
@@ -636,14 +647,18 @@ func (r *Reconciler) reconcileImplicitAccess(ctx context.Context, bky *bucketyv1
 	if err := r.List(ctx, accesses, client.InNamespace(bky.Namespace)); err != nil {
 		return err
 	}
+	// Only accesses in the Buckety's own namespace replace the
+	// implicit one: another namespace's access to a shared Buckety
+	// is not its owner's migration.
 	var implicit *bucketyv1.BucketyAccess
 	var explicitExists bool
-	for i, a := range accesses.Items {
-		if a.Spec.BucketyRef.Name != bky.Name {
+	for i := range accesses.Items {
+		a := &accesses.Items[i]
+		if !sharing.Refers(a, bky) {
 			continue
 		}
-		if a.Labels[bucketyv1.LabelImplicit] == "true" {
-			implicit = &accesses.Items[i]
+		if sharing.ImplicitOf(a, bky) {
+			implicit = a
 			continue
 		}
 		explicitExists = true

@@ -164,6 +164,58 @@ func TestWantACLs(t *testing.T) {
 	}
 }
 
+// An access with bucketySelector holds the role's topic ACLs on
+// each topic, once per topic, and the group grant once.
+func TestWantTopicsACLs(t *testing.T) {
+	got := aclStrings(wantTopicsACLs([]string{"b.t", "a.t", "b.t"}, "Writer", "idp.w"))
+	want := []string{
+		"DESCRIBE TOPIC:LITERAL:a.t", "DESCRIBE TOPIC:LITERAL:b.t",
+		"DESCRIBE_CONFIGS TOPIC:LITERAL:a.t", "DESCRIBE_CONFIGS TOPIC:LITERAL:b.t",
+		"READ GROUP:PREFIXED:idp.w",
+		"WRITE TOPIC:LITERAL:a.t", "WRITE TOPIC:LITERAL:b.t",
+	}
+	if strings.Join(got, "; ") != strings.Join(want, "; ") {
+		t.Errorf("got %v", got)
+	}
+	if got := aclStrings(wantTopicsACLs(nil, "Writer", "")); len(got) != 0 {
+		t.Errorf("no topics: %v", got)
+	}
+}
+
+// Alignment keeps an operator's DENY whatever the grant holds, an
+// empty one included (a selector access with no grants); only
+// revocation deletes it.
+func TestPlanACLsKeepsDenyUnlessRevoking(t *testing.T) {
+	deny := describedACL{
+		acl:  acl{kmsg.ACLResourceTypeTopic, "a.t", kmsg.ACLResourcePatternTypeLiteral, kmsg.ACLOperationWrite},
+		host: "*", permission: kmsg.ACLPermissionTypeDeny,
+	}
+	stale := describedACL{
+		acl:  acl{kmsg.ACLResourceTypeTopic, "b.t", kmsg.ACLResourcePatternTypeLiteral, kmsg.ACLOperationWrite},
+		host: "*", permission: kmsg.ACLPermissionTypeAllow, exact: true,
+	}
+	have := []describedACL{deny, stale}
+	for name, want := range map[string][]acl{
+		"zero topics":  wantTopicsACLs(nil, "Writer", ""),
+		"nil want":     nil,
+		"other topics": wantTopicsACLs([]string{"a.t"}, "Writer", ""),
+	} {
+		_, extra := planACLs(have, want, false)
+		for _, e := range extra {
+			if e.permission == kmsg.ACLPermissionTypeDeny {
+				t.Errorf("%s: the DENY would be deleted", name)
+			}
+		}
+		if len(extra) != 1 || extra[0].name != "b.t" {
+			t.Errorf("%s: deletes %v, want the stale ALLOW only", name, describedStrings(extra))
+		}
+	}
+	missing, extra := planACLs(have, wantTopicsACLs([]string{"a.t"}, "Writer", ""), true)
+	if len(missing) != 0 || len(extra) != 2 {
+		t.Errorf("revoke: creates %v, deletes %v; want nothing created and both deleted", aclStrings(missing), describedStrings(extra))
+	}
+}
+
 func TestUserName(t *testing.T) {
 	if u, err := userName("site-a", "notifications"); err != nil || u != "site-a.notifications" {
 		t.Errorf("userName = %q, %v", u, err)
@@ -207,6 +259,13 @@ func TestGrantAccessWithoutSecurityProtocol(t *testing.T) {
 	if len(res.SecretData) != 2 || string(res.SecretData["bootstrap"]) != "a:9092,b:9092" || string(res.SecretData["topic"]) != "tenant1.orders" {
 		t.Errorf("v0.1 Secret: %v", res.SecretData)
 	}
+	// An access with bucketySelector has no single topic.
+	res, err = drv.GrantAccess(context.Background(), registry.GrantRequest{
+		BySelector: true, BucketyNames: []string{"a.t", "b.t"}, AccessNamespace: "idp", AccessName: "w", Role: "Writer",
+	})
+	if err != nil || len(res.SecretData) != 1 || res.SecretData["bootstrap"] == nil || res.Scoped {
+		t.Errorf("v0.1 selector grant: %v %v", res.SecretData, err)
+	}
 	drv.cfg.ClientBootstrap = "y-bootstrap:9095"
 	res, _ = drv.GrantAccess(context.Background(), registry.GrantRequest{BucketyName: "t"})
 	if string(res.SecretData["bootstrap"]) != "y-bootstrap:9095" {
@@ -232,6 +291,11 @@ func TestGrantAccessValidatesFirst(t *testing.T) {
 	if strings.Contains(err.Error(), "short") {
 		t.Error("the error echoes the password")
 	}
+	// Every topic of a selector access is validated.
+	_, err = scopedDriver().GrantAccess(context.Background(), registry.GrantRequest{
+		BySelector: true, BucketyNames: []string{"site-a.t", "bad topic"}, AccessNamespace: "idp", AccessName: "w", Role: "Writer",
+	})
+	checkErr(t, err, "bad topic")
 }
 
 func testCA(t *testing.T) []byte {

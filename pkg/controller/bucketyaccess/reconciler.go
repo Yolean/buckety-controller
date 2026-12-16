@@ -14,13 +14,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"k8s.io/client-go/tools/record"
@@ -30,6 +33,7 @@ import (
 	"github.com/Yolean/buckety-controller/pkg/controller/cadence"
 	"github.com/Yolean/buckety-controller/pkg/controller/status"
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
+	"github.com/Yolean/buckety-controller/pkg/sharing"
 )
 
 // Reconciler reconciles BucketyAccess resources.
@@ -75,32 +79,67 @@ func (r *Reconciler) surface(access, base *bucketyv1.BucketyAccess, typ string, 
 
 // SetupWithManager registers this controller with the manager.
 // Buckety updates re-enqueue every BucketyAccess that references
-// the changed Buckety in the same namespace; without this, an
-// access created at the same instant as its Buckety races against
-// the Buckety reaching Ready and sits at WaitingForBuckety until
-// the periodic requeue fires.
+// the changed Buckety, or whose bucketySelector matches or matched
+// it; without this, an access created at the same instant as its
+// Buckety races against the Buckety reaching Ready and sits at
+// WaitingForBuckety until the periodic requeue fires, and a changed
+// sharedWith or label would take effect only then. Namespace label
+// changes re-enqueue the accesses in that namespace that reach into
+// other namespaces, since sharedWith selects namespaces by label.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&bucketyv1.BucketyAccess{}).
 		Owns(&corev1.Secret{}).
 		Watches(&bucketyv1.Buckety{}, handler.EnqueueRequestsFromMapFunc(r.bucketyToAccesses)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.namespaceToAccesses),
+			builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Complete(r)
 }
 
 // bucketyToAccesses returns Reconcile requests for every
-// BucketyAccess in the same namespace as bky that references it.
+// BucketyAccess, in any namespace, whose bucketyRef names bky, whose
+// bucketySelector matches bky's labels, or whose status lists bky as
+// granted or excluded (a label removed since).
 func (r *Reconciler) bucketyToAccesses(ctx context.Context, obj client.Object) []reconcile.Request {
 	bky, ok := obj.(*bucketyv1.Buckety)
 	if !ok {
 		return nil
 	}
 	accesses := &bucketyv1.BucketyAccessList{}
-	if err := r.List(ctx, accesses, client.InNamespace(bky.Namespace)); err != nil {
+	if err := r.List(ctx, accesses); err != nil {
 		return nil
 	}
 	var out []reconcile.Request
-	for _, a := range accesses.Items {
-		if a.Spec.BucketyRef.Name == bky.Name {
+	for i := range accesses.Items {
+		a := &accesses.Items[i]
+		match := sharing.Refers(a, bky)
+		if !match && sharing.Selects(a) {
+			match = sharing.Granted(a, bky.Namespace, bky.Name) || sharing.Excluded(a, bky.Namespace, bky.Name)
+			if sel, err := sharing.Selector(a); !match && err == nil {
+				match = sel.Matches(labels.Set(bky.Labels))
+			}
+		}
+		if match {
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{
+				Namespace: a.Namespace, Name: a.Name,
+			}})
+		}
+	}
+	return out
+}
+
+// namespaceToAccesses maps a Namespace event to the accesses in it
+// that sharedWith decides on: those with a bucketySelector or a
+// bucketyRef into another namespace.
+func (r *Reconciler) namespaceToAccesses(ctx context.Context, obj client.Object) []reconcile.Request {
+	accesses := &bucketyv1.BucketyAccessList{}
+	if err := r.List(ctx, accesses, client.InNamespace(obj.GetName())); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range accesses.Items {
+		a := &accesses.Items[i]
+		if sharing.Selects(a) || sharing.RefNamespace(a) != a.Namespace {
 			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{
 				Namespace: a.Namespace, Name: a.Name,
 			}})
@@ -121,9 +160,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
+	if sharing.Selects(&access) {
+		return r.reconcileSelector(ctx, req, &access)
+	}
+
 	// Resolve the Buckety to find the backend + driver early.
 	var bky bucketyv1.Buckety
-	bkyErr := r.Get(ctx, types.NamespacedName{Namespace: access.Namespace, Name: access.Spec.BucketyRef.Name}, &bky)
+	bkyErr := r.Get(ctx, types.NamespacedName{Namespace: sharing.RefNamespace(&access), Name: access.Spec.BucketyRef.Name}, &bky)
 
 	// Deletion path. SPEC: deletion blocks on RevokeAccess
 	// succeeding - and since gcs 0.2 a principal can be a live
@@ -139,25 +182,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			case bkyErr == nil:
 				backend, ok := r.Config.Lookup(bky.Spec.Backend)
 				if !ok && access.Status.PrincipalRevocable {
-					// A minted credential exists but no backend to
-					// revoke it against. Letting the finalizer go
-					// would orphan it, so deletion blocks with the
-					// same remedy as Buckety deletion under
-					// retentionPolicy=Delete: restore the backend in
-					// buckety-controller.yaml. Static shared
-					// principals (Revocable=false) release as in
-					// v1alpha1 - their revoke is a no-op, and
-					// blocking them would wedge scenarios like
-					// backend renames.
-					base := access.DeepCopy()
-					msg := fmt.Sprintf("cannot revoke principal %q: backend %q is not registered in buckety-controller.yaml; restore it to let this BucketyAccess go", access.Status.Principal, bky.Spec.Backend)
-					status.Event(r.Recorder, &access, base.Status.Conditions, "Ready", metav1.ConditionFalse, "BackendUnavailable",
-						corev1.EventTypeWarning, "DeletionBlocked", msg)
-					status.Set(&access.Status.Conditions, "Ready", metav1.ConditionFalse, "BackendUnavailable", msg, access.Generation)
-					if err := r.patchStatus(ctx, &access, base); err != nil {
-						return ctrl.Result{}, err
-					}
-					return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
+					return r.blockDeletion(ctx, &access, bky.Spec.Backend)
 				}
 				if ok {
 					if err := backend.Driver.RevokeAccess(ctx, access.Status.Principal); err != nil {
@@ -202,7 +227,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if bkyErr != nil {
 		if apierrors.IsNotFound(bkyErr) {
 			r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "BucketyNotFound",
-				fmt.Sprintf("Buckety %q not found in namespace %q", access.Spec.BucketyRef.Name, access.Namespace), corev1.EventTypeWarning)
+				fmt.Sprintf("Buckety %q not found in namespace %q", access.Spec.BucketyRef.Name, sharing.RefNamespace(&access)), corev1.EventTypeWarning)
 			return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
 		}
 		return ctrl.Result{}, bkyErr
@@ -211,33 +236,43 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// A Buckety whose name its namespace may no longer use (the
 	// annotation that allowed it was withdrawn) keeps its backend
 	// resource, but no access to it: the principal is revoked and
-	// forgotten, and the Secret stays, so that the grant resumes with
-	// the same credential if the name is allowed again. Checked
-	// before the Ready wait, since such a Buckety is not Ready.
+	// forgotten (see revokeWithReason for the Secret). Checked
+	// before the Ready wait, since such a Buckety is not Ready. The
+	// name belongs to the Buckety's namespace, which for a shared
+	// Buckety is not the access's.
 	if bky.Status.BackendResourceName != "" {
 		if backend, ok := r.Config.Lookup(bky.Status.Backend); ok && backend.RestrictsNames() {
-			// Revocation is confirmed by a live read: the cache may not
-			// have the annotation that allows the name yet.
-			var notAllowed error
-			for i, rd := range []client.Reader{r.Client, r.Live} {
-				if rd == nil {
-					break
-				}
-				var ns corev1.Namespace
-				err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns)
-				if apierrors.IsNotFound(err) && i == 0 && r.Live != nil {
-					continue
-				}
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-				if notAllowed = backend.CheckName(bky.Status.BackendResourceName, access.Namespace, ns.Annotations); notAllowed == nil {
-					break
-				}
+			notAllowed, err := r.nameNotAllowed(ctx, backend, &bky)
+			if err != nil {
+				return ctrl.Result{}, err
 			}
 			if notAllowed != nil {
-				return r.revokeNotAllowed(ctx, &access, baseAccess, backend, notAllowed)
+				return r.revokeWithReason(ctx, &access, baseAccess, backend, "NameNotAllowed",
+					fmt.Sprintf("access revoked: the Buckety's name %v", notAllowed))
 			}
+		}
+	}
+
+	// A Buckety in another namespace must admit this access through
+	// its sharedWith, on every pass: an entry or a namespace label
+	// can be withdrawn. Not admitted, the principal is revoked, as
+	// for a name no longer allowed.
+	if bky.Namespace != access.Namespace {
+		admitted, err := r.admitted(ctx, &access, &bky)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !admitted {
+			backend, ok := r.Config.Lookup(bky.Status.Backend)
+			if !ok {
+				backend, ok = r.Config.Lookup(bky.Spec.Backend)
+			}
+			msg := fmt.Sprintf("Buckety %s/%s does not share with namespace %q as %s (spec.sharedWith)", bky.Namespace, bky.Name, access.Namespace, sharing.Role(&access))
+			if !ok {
+				r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "NotShared", msg, corev1.EventTypeWarning)
+				return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, r.patchStatus(ctx, &access, baseAccess)
+			}
+			return r.revokeWithReason(ctx, &access, baseAccess, backend, "NotShared", "access revoked: "+msg)
 		}
 	}
 
@@ -259,6 +294,108 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
 	}
 
+	// The Buckety's resolved parameter view rides along on the
+	// grant so drivers can find per-resource principals (gcs
+	// serviceAccount) without knowing about CRDs.
+	bkyParams, err := backend.ResolvedParameters(bky.Name, bky.Namespace, bky.Spec.Parameters)
+	if err != nil {
+		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "ParameterTemplate", err.Error(), corev1.EventTypeWarning)
+		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
+	}
+
+	return r.grant(ctx, req, &access, baseAccess, backend, registry.GrantRequest{
+		BucketyName:       bky.Status.BackendResourceName,
+		BucketyParameters: bkyParams,
+	}, nil)
+}
+
+// blockDeletion keeps the finalizer of an access whose minted
+// credential has no backend to be revoked against. Letting the
+// finalizer go would orphan it, so deletion blocks with the same
+// remedy as Buckety deletion under retentionPolicy=Delete: restore
+// the backend in buckety-controller.yaml. Static shared principals
+// (Revocable=false) release as in v1alpha1 - their revoke is a
+// no-op, and blocking them would wedge scenarios like backend
+// renames.
+func (r *Reconciler) blockDeletion(ctx context.Context, access *bucketyv1.BucketyAccess, backendName string) (ctrl.Result, error) {
+	base := access.DeepCopy()
+	msg := fmt.Sprintf("cannot revoke principal %q: backend %q is not registered in buckety-controller.yaml; restore it to let this BucketyAccess go", access.Status.Principal, backendName)
+	status.Event(r.Recorder, access, base.Status.Conditions, "Ready", metav1.ConditionFalse, "BackendUnavailable",
+		corev1.EventTypeWarning, "DeletionBlocked", msg)
+	status.Set(&access.Status.Conditions, "Ready", metav1.ConditionFalse, "BackendUnavailable", msg, access.Generation)
+	if err := r.patchStatus(ctx, access, base); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
+}
+
+// nameNotAllowed checks bky's frozen name against the prefixes its
+// namespace may use on backend. The first error is the reason it is
+// not allowed, the second a failure to read the Namespace.
+// Revocation is confirmed by a live read: the cache may not have
+// the annotation that allows the name yet.
+func (r *Reconciler) nameNotAllowed(ctx context.Context, backend config.Backend, bky *bucketyv1.Buckety) (notAllowed, readErr error) {
+	for i, rd := range []client.Reader{r.Client, r.Live} {
+		if rd == nil {
+			break
+		}
+		var ns corev1.Namespace
+		err := rd.Get(ctx, client.ObjectKey{Name: bky.Namespace}, &ns)
+		if apierrors.IsNotFound(err) && i == 0 && r.Live != nil {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if notAllowed = backend.CheckName(bky.Status.BackendResourceName, bky.Namespace, ns.Annotations); notAllowed == nil {
+			return nil, nil
+		}
+	}
+	return notAllowed, nil
+}
+
+// admitted reports whether bky's sharedWith admits access, by the
+// labels of the access's Namespace and its role. A denial is
+// confirmed by live reads of the Namespace and the Buckety: the
+// cache may lag a label or an entry applied together with the
+// access, and revocation ends a running client's grant.
+func (r *Reconciler) admitted(ctx context.Context, access *bucketyv1.BucketyAccess, bky *bucketyv1.Buckety) (bool, error) {
+	readers := []client.Reader{r.Client}
+	if r.Live != nil {
+		readers = append(readers, r.Live)
+	}
+	for i, rd := range readers {
+		var ns corev1.Namespace
+		err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns)
+		if apierrors.IsNotFound(err) && i+1 < len(readers) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		target := bky
+		if i > 0 {
+			var live bucketyv1.Buckety
+			if err := rd.Get(ctx, client.ObjectKeyFromObject(bky), &live); err != nil {
+				return false, err
+			}
+			target = &live
+		}
+		if sharing.Admits(target, access.Namespace, ns.Labels, sharing.Role(access)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// grant is the part of a pass both kinds of access share once the
+// backend and the resources are known: validation, the Secret gate,
+// GrantAccess, the Secret write and status. grants, for an access
+// with bucketySelector, is written to status.grants after a
+// successful grant; nil for a single Buckety.
+func (r *Reconciler) grant(ctx context.Context, req ctrl.Request, access, baseAccess *bucketyv1.BucketyAccess, backend config.Backend, greq registry.GrantRequest, grants []bucketyv1.Grant) (ctrl.Result, error) {
+	log := log.FromContext(ctx).WithValues("bucketyaccess", req.NamespacedName)
+
 	// Access validation, also done at admission when the webhook
 	// runs and the Buckety exists; admission cannot resolve the
 	// driver when the Buckety does not exist yet, so this is the
@@ -269,17 +406,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		Role:       string(access.Spec.Role),
 		Parameters: access.Spec.Parameters,
 	}); err != nil {
-		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "InvalidParameters", err.Error(), corev1.EventTypeWarning)
-		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
-	}
-
-	// The Buckety's resolved parameter view rides along on the
-	// grant so drivers can find per-resource principals (gcs
-	// serviceAccount) without knowing about CRDs.
-	bkyParams, err := backend.ResolvedParameters(bky.Name, bky.Namespace, bky.Spec.Parameters)
-	if err != nil {
-		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "ParameterTemplate", err.Error(), corev1.EventTypeWarning)
-		return ctrl.Result{}, r.patchStatus(ctx, &access, baseAccess)
+		r.surface(access, baseAccess, "Ready", metav1.ConditionFalse, "InvalidParameters", err.Error(), corev1.EventTypeWarning)
+		return ctrl.Result{}, r.patchStatus(ctx, access, baseAccess)
 	}
 
 	// Refuse to touch a Secret this BucketyAccess does not control:
@@ -299,10 +427,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var existing corev1.Secret
 	getErr := r.liveReader().Get(ctx, types.NamespacedName{Namespace: access.Namespace, Name: access.Spec.CredentialsSecretName}, &existing)
 	switch {
-	case getErr == nil && !metav1.IsControlledBy(&existing, &access):
+	case getErr == nil && !metav1.IsControlledBy(&existing, access):
 		msg := fmt.Sprintf("secret %q exists and is not managed by this BucketyAccess; delete it or pick another credentialsSecretName", access.Spec.CredentialsSecretName)
-		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "SecretConflict", msg, corev1.EventTypeWarning)
-		if err := r.patchStatus(ctx, &access, baseAccess); err != nil {
+		r.surface(access, baseAccess, "Ready", metav1.ConditionFalse, "SecretConflict", msg, corev1.EventTypeWarning)
+		if err := r.patchStatus(ctx, access, baseAccess); err != nil {
 			return ctrl.Result{}, err
 		}
 		// Periodic requeue notices when the conflicting Secret goes
@@ -321,26 +449,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// first grant check like for a periodic re-check, instead of
 	// every access calling the backend (a login, a key listing) in
 	// the start-up burst. A missing Secret, a new generation or a
-	// failing access is handled at once.
+	// failing access is handled at once. An access with
+	// bucketySelector is not settled while what it should be
+	// granted differs from what it was.
 	settled := getErr == nil &&
 		access.Status.ObservedGeneration == access.Generation &&
-		meta.IsStatusConditionTrue(access.Status.Conditions, "Ready")
+		meta.IsStatusConditionTrue(access.Status.Conditions, "Ready") &&
+		equality.Semantic.DeepEqual(access.Status.Grants, grants)
 	if d := r.startup.Defer(req.NamespacedName, settled, r.Recheck); d > 0 {
 		return ctrl.Result{RequeueAfter: d}, nil
 	}
 
-	res, err := backend.Driver.GrantAccess(ctx, registry.GrantRequest{
-		BucketyName:        bky.Status.BackendResourceName,
-		AccessNamespace:    access.Namespace,
-		AccessName:         access.Name,
-		Role:               string(access.Spec.Role),
-		Parameters:         access.Spec.Parameters,
-		BucketyParameters:  bkyParams,
-		ExistingSecretData: existingData,
-	})
+	greq.AccessNamespace = access.Namespace
+	greq.AccessName = access.Name
+	greq.Role = string(access.Spec.Role)
+	greq.Parameters = access.Spec.Parameters
+	greq.ExistingSecretData = existingData
+	res, err := backend.Driver.GrantAccess(ctx, greq)
 	if err != nil {
-		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "GrantFailed", err.Error(), corev1.EventTypeWarning)
-		_ = r.patchStatus(ctx, &access, baseAccess)
+		r.surface(access, baseAccess, "Ready", metav1.ConditionFalse, "GrantFailed", err.Error(), corev1.EventTypeWarning)
+		_ = r.patchStatus(ctx, access, baseAccess)
 		return ctrl.Result{}, err
 	}
 
@@ -351,7 +479,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// and dead-end in AlreadyExists on the Create attempt. The
 	// update path stamps LabelOwnedSecret, which is what migrates
 	// pre-label Secrets into the scoped cache.
-	err = r.writeSecret(ctx, &access, &existing, apierrors.IsNotFound(getErr), res.SecretData)
+	err = r.writeSecret(ctx, access, &existing, apierrors.IsNotFound(getErr), res.SecretData)
 	if err != nil {
 		// A credential minted in this pass and not written anywhere
 		// is held by nobody and recorded nowhere: status.principal
@@ -372,8 +500,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			log.Info("secret write skipped; namespace is terminating")
 			return ctrl.Result{}, nil
 		}
-		r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "SecretWriteFailed", err.Error(), corev1.EventTypeWarning)
-		_ = r.patchStatus(ctx, &access, baseAccess)
+		r.surface(access, baseAccess, "Ready", metav1.ConditionFalse, "SecretWriteFailed", err.Error(), corev1.EventTypeWarning)
+		_ = r.patchStatus(ctx, access, baseAccess)
 		return ctrl.Result{}, err
 	}
 
@@ -389,8 +517,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// already-written replacement.
 	if old := access.Status.Principal; old != "" && old != res.Principal {
 		if rerr := backend.Driver.RevokeAccess(ctx, old); rerr != nil {
-			r.surface(&access, baseAccess, "Ready", metav1.ConditionFalse, "RevokeFailed", rerr.Error(), corev1.EventTypeWarning)
-			_ = r.patchStatus(ctx, &access, baseAccess)
+			r.surface(access, baseAccess, "Ready", metav1.ConditionFalse, "RevokeFailed", rerr.Error(), corev1.EventTypeWarning)
+			_ = r.patchStatus(ctx, access, baseAccess)
 			return ctrl.Result{}, rerr
 		}
 		// A replaced credential is invisible from the resource
@@ -399,12 +527,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// broken. The event is what tells an operator to restart
 		// such consumers, or that an unrequested rotation happened.
 		if r.Recorder != nil {
-			r.Recorder.Event(&access, corev1.EventTypeNormal, "PrincipalReplaced",
+			r.Recorder.Event(access, corev1.EventTypeNormal, "PrincipalReplaced",
 				fmt.Sprintf("credential re-minted: %q revoked, secret %q now carries %q; restart consumers that loaded the secret once", old, access.Spec.CredentialsSecretName, res.Principal))
 		}
 	}
 	access.Status.Principal = res.Principal
 	access.Status.PrincipalRevocable = res.Revocable
+	if greq.BySelector {
+		access.Status.Grants = grants
+	}
 
 	// ScopingNotImplemented if the driver is not actually
 	// scoping per role and the user asked for something other
@@ -418,36 +549,72 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		meta.RemoveStatusCondition(&access.Status.Conditions, "ScopingNotImplemented")
 	}
 
-	status.Event(r.Recorder, &access, baseAccess.Status.Conditions, "Ready", metav1.ConditionTrue, "SecretMinted",
-		corev1.EventTypeNormal, "SecretMinted",
-		fmt.Sprintf("secret %q minted for backend resource %q", access.Spec.CredentialsSecretName, bky.Status.BackendResourceName))
+	minted := fmt.Sprintf("secret %q minted for backend resource %q", access.Spec.CredentialsSecretName, greq.BucketyName)
+	if greq.BySelector {
+		minted = fmt.Sprintf("secret %q minted for %d backend resources (status.grants)", access.Spec.CredentialsSecretName, len(greq.BucketyNames))
+	}
+	status.Event(r.Recorder, access, baseAccess.Status.Conditions, "Ready", metav1.ConditionTrue, "SecretMinted",
+		corev1.EventTypeNormal, "SecretMinted", minted)
 	status.Set(&access.Status.Conditions, "Ready", metav1.ConditionTrue, "SecretMinted", "", access.Generation)
 	access.Status.ObservedGeneration = access.Generation
-	if err := r.patchStatus(ctx, &access, baseAccess); err != nil {
+	if err := r.patchStatus(ctx, access, baseAccess); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
 }
 
-// revokeNotAllowed revokes the access's principal because its
-// Buckety's name is outside the namespace's allowed prefixes.
-func (r *Reconciler) revokeNotAllowed(ctx context.Context, access, base *bucketyv1.BucketyAccess, backend config.Backend, notAllowed error) (ctrl.Result, error) {
+// revokeWithReason revokes the access's principal, because its
+// Buckety's name is outside the namespace's allowed prefixes
+// (NameNotAllowed) or the Buckety no longer shares with it
+// (NotShared). The Secret is kept when the driver restores the
+// revoked principal from it (registry.RestoresFromSecret), so that
+// the same credential works again when the grant resumes. Otherwise
+// a revoked credential minted for the access is dead, and handed back
+// as ExistingSecretData it could pass for a live one: the Secret is
+// deleted, before status forgets the principal, and resuming mints a
+// new credential.
+func (r *Reconciler) revokeWithReason(ctx context.Context, access, base *bucketyv1.BucketyAccess, backend config.Backend, reason, msg string) (ctrl.Result, error) {
 	if p := access.Status.Principal; p != "" {
 		if err := backend.Driver.RevokeAccess(ctx, p); err != nil {
 			r.surface(access, base, "Ready", metav1.ConditionFalse, "RevokeFailed", err.Error(), corev1.EventTypeWarning)
 			_ = r.patchStatus(ctx, access, base)
 			return ctrl.Result{}, err
 		}
-		log.FromContext(ctx).Info("principal revoked: the Buckety's name is not allowed in its namespace", "principal", p, "reason", notAllowed.Error())
+		log.FromContext(ctx).Info("principal revoked", "principal", p, "reason", reason, "message", msg)
+		if access.Status.PrincipalRevocable && !registry.RestoresFromSecret(backend.Driver) {
+			deleted, err := r.deleteOwnedSecret(ctx, access)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if deleted {
+				msg += fmt.Sprintf("; secret %q deleted with the revoked credential, a new one is minted if access resumes", access.Spec.CredentialsSecretName)
+			}
+		}
 		access.Status.Principal = ""
 		access.Status.PrincipalRevocable = false
 	}
-	r.surface(access, base, "Ready", metav1.ConditionFalse, "NameNotAllowed",
-		fmt.Sprintf("access revoked: the Buckety's name %v", notAllowed), corev1.EventTypeWarning)
+	r.surface(access, base, "Ready", metav1.ConditionFalse, reason, msg, corev1.EventTypeWarning)
 	if err := r.patchStatus(ctx, access, base); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: cadence.Recheck(r.Recheck)}, nil
+}
+
+// deleteOwnedSecret deletes the access's credentials Secret if the
+// access controls it, and reports whether one was deleted.
+func (r *Reconciler) deleteOwnedSecret(ctx context.Context, access *bucketyv1.BucketyAccess) (bool, error) {
+	var secret corev1.Secret
+	err := r.liveReader().Get(ctx, types.NamespacedName{Namespace: access.Namespace, Name: access.Spec.CredentialsSecretName}, &secret)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&secret, access)) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := r.Delete(ctx, &secret, client.Preconditions{UID: &secret.UID}); err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	return true, nil
 }
 
 // writeSecret creates or updates the access's credentials Secret

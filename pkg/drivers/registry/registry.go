@@ -164,8 +164,17 @@ type DeleteRequest struct {
 // GrantRequest carries the resolved access intent.
 type GrantRequest struct {
 	// BucketyName is the resolved backend resource name the
-	// access is being minted for.
+	// access is being minted for. Empty when BySelector.
 	BucketyName string
+	// BySelector says the access has a bucketySelector: one
+	// principal over BucketyNames, the resolved names of every
+	// Buckety it is granted (sorted, possibly none), instead of
+	// BucketyName. Only drivers with the optional capability
+	// SupportsSelector get such requests. The Secret then carries
+	// no resource-type key, so that it does not change when a
+	// Buckety is granted or withdrawn.
+	BySelector   bool
+	BucketyNames []string
 	// AccessNamespace and AccessName identify the BucketyAccess.
 	// Drivers that create one backend principal per access (mysql
 	// users) derive its name from them; the others ignore them.
@@ -261,6 +270,28 @@ func ForgetBuckety(d Driver, namespace, name string) {
 	if f, ok := d.(interface{ ForgetBuckety(namespace, name string) }); ok {
 		f.ForgetBuckety(namespace, name)
 	}
+}
+
+// SupportsSelector reports whether d grants one principal many
+// resources (registry.GrantRequest.BySelector), which an access with
+// bucketySelector needs. Drivers opt in with the optional capability
+// SupportsSelector() bool.
+func SupportsSelector(d Driver) bool {
+	s, ok := d.(interface{ SupportsSelector() bool })
+	return ok && s.SupportsSelector()
+}
+
+// RestoresFromSecret reports whether d, handed ExistingSecretData,
+// recreates a principal that RevokeAccess removed, so the credential
+// the Secret carries works again (a user with the Secret's password).
+// A revoked principal of a driver without it is gone for good (a gcs
+// service account key): the reconciler then deletes the Secret along
+// with the revocation, so that access resuming mints a new one.
+// Drivers opt in with the optional capability RestoresFromSecret()
+// bool.
+func RestoresFromSecret(d Driver) bool {
+	s, ok := d.(interface{ RestoresFromSecret() bool })
+	return ok && s.RestoresFromSecret()
 }
 
 // AccessRequest identifies a BucketyAccess for validation: the

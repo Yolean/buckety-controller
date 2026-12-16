@@ -50,7 +50,8 @@ disqualifying for our needs and are explicitly fixed:
 - Version: `v1alpha1`
 - Kinds: `Buckety`, `BucketyAccess` (both namespaced)
 
-Cross-namespace `bucketyRef` is out of scope for v1alpha1.
+A `BucketyAccess` reaches a `Buckety` in another namespace only when
+that `Buckety` admits it; see *Sharing across namespaces*.
 
 ## Backends and drivers
 
@@ -272,6 +273,12 @@ status:
   observedGeneration: 1
 ```
 
+`spec.bucketyRef.namespace` (optional) names a `Buckety` in another
+namespace, and `spec.bucketySelector` with `spec.backend` replaces
+`bucketyRef` for an access over many Bucketies; see *Sharing across
+namespaces*. Exactly one of `bucketyRef` and `bucketySelector` is
+set.
+
 Each `BucketyAccess` mints exactly one Secret. Multiple
 `BucketyAccess` instances can reference the same `Buckety`; in
 v1alpha1 (no per-consumer scoping), they all receive identical
@@ -296,7 +303,11 @@ an owner-ref to the `Buckety`. It is a real `BucketyAccess` for
 all reconciler purposes: appearing in
 `kubectl get bucketyaccess`, minting its Secret, contributing
 to `Buckety` deletion blocking. The label and owner-ref govern
-reclamation.
+reclamation. The label alone makes nothing implicit: an access is
+the Buckety's implicit access only in its namespace and with the
+Buckety as its controller owner-ref, and any other access carrying
+the label is validated, admitted and blocks deletion like an
+explicit one.
 
 Once any explicit `BucketyAccess` targets the same `Buckety`, the
 controller deletes the implicit one on the next reconcile. The
@@ -313,6 +324,154 @@ names, so this is a corner case rather than the common path.
 For zero-gap migration, remove `defaultAccess` in one apply,
 wait for the implicit Secret to be reclaimed, then add the
 explicit `BucketyAccess`.
+
+## Sharing across namespaces
+
+A `Buckety` admits `BucketyAccess` objects in other namespaces with
+`spec.sharedWith`. Consent is on the target: the owner of the
+resource decides who may hold which role on it. Accesses in the
+Buckety's own namespace need no entry.
+
+```yaml
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: events
+  namespace: platform
+spec:
+  backend: cluster-kafka
+  name: platform.events
+  sharedWith:
+  - namespaceSelector:          # required, not empty
+      matchLabels:
+        example.com/tenant: "true"
+    roles: [Reader]             # required; Reader, Writer, ReadWrite
+```
+
+An access is admitted when an entry's `namespaceSelector` matches
+the labels of the access's Namespace and its `roles` list the
+access's role. `ReadWrite` is admitted only where it is listed, not
+by `Reader` and `Writer` together. `kubernetes.io/metadata.name`
+always matches the namespace's name (the API server keeps the label
+equal to it), so a selector on it names namespaces in a way their
+own users cannot change. Any other label is consent to whoever can
+label Namespaces: select by name unless that is the cluster
+operator alone.
+
+Two ways to use it:
+
+**One topic, many accesses.** `bucketyRef.namespace` names the
+Buckety. Each access is minted as usual, its Secret lands in its own
+namespace, and with a scoping driver it is a principal of its own:
+
+```yaml
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: events-reader
+  namespace: tenant1
+spec:
+  bucketyRef:
+    name: events
+    namespace: platform
+  role: Reader
+  credentialsSecretName: events-reader
+  parameters:
+    consumerGroupPrefix: tenant1.events-reader
+```
+
+**One access, many topics.** `bucketySelector` makes the access one
+principal over every Buckety, in any namespace, whose labels match
+and whose `sharedWith` admits it, on the backend `spec.backend`
+names (one credential belongs to one backend). An identity provider
+in a platform namespace, say, writes each tenant's user-state topic
+through one producer, and each tenant opts in on its own Buckety:
+
+```yaml
+# in each tenant namespace
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: user-states
+  namespace: tenant1
+  labels:
+    example.com/grant: user-states
+spec:
+  backend: cluster-kafka
+  name: tenant1.user-states
+  sharedWith:
+  - namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: platform
+    roles: [Writer]
+---
+# in the platform namespace
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: user-states
+  namespace: platform
+spec:
+  backend: cluster-kafka
+  bucketySelector:            # required, not empty
+    matchLabels:
+      example.com/grant: user-states
+  role: Writer
+  credentialsSecretName: user-states
+status:
+  principal: User:platform.user-states
+  grants:
+  - {namespace: tenant1, name: user-states, resource: tenant1.user-states}
+  excluded:
+  - {namespace: tenant2, name: user-states, reason: NotShared}
+```
+
+Only drivers that grant one principal many resources take a
+selector: `kadm`. Admission refuses it for the others.
+
+**Grants.** A matched Buckety is granted when it is on the access's
+backend, admits the access, has its backend resource name, is
+allowed that name in its namespace (*Allowed name prefixes*), and is
+`Ready` or was granted before (a Buckety that turns `Ready=False` for
+a moment keeps its grant). The others are listed in
+`status.excluded` with a reason: `NotShared`, `OtherBackend`,
+`NotProvisioned`, `NotReady`, `NameNotAllowed` or `Deleting`; the
+condition `Excluded` summarises them. Every pass aligns the
+principal's grants to the current match, so a label or `sharedWith`
+entry removed, or a Buckety deleted, withdraws that grant and keeps
+the others. The credential and Secret exist with no match, so a
+client can start before the first Buckety does.
+
+**The Secret of a selector access has no resource-type key**
+(`topic`): it carries the connection and credential keys only, so it
+does not change as Bucketies come and go (a change would restart
+clients watched by a Secret reloader). The client derives resource
+names on its own, from a template or its tenant list;
+`status.grants` lists what is granted.
+
+**Admission and revocation.** The webhook refuses a
+cross-namespace `bucketyRef` that no entry admits, when the Buckety
+exists; otherwise the reconciler decides, before every grant. A
+`bucketyRef` access that is no longer admitted (an entry or a
+namespace label withdrawn) has its principal revoked and turns
+`Ready=False` with reason `NotShared`. Its Secret is handled as for
+`NameNotAllowed` (*Allowed name prefixes*). The name check of *Allowed name prefixes* applies
+to the Buckety's namespace, whichever namespace the access is in.
+
+**Deletion.** A `bucketyRef` access in another namespace blocks the
+Buckety's deletion like one in its own (`BlockedByAccesses`, named
+`<namespace>/<name>`). A selector access does not: the deletion
+event withdraws its grant on its next pass. Only accesses in the
+Buckety's own namespace replace its `defaultAccess`.
+
+**Known limits.** Revocation is asynchronous: a pass after the
+change, normally seconds, or the periodic re-check if a watch event
+was missed. A new Buckety is granted only after it is Ready and the
+access has reconciled: a client that writes to a new resource at once
+can meet a refusal (Kafka clients do not retry an authorization
+error), so whatever creates the Buckety should wait for its entry in
+the access's `status.grants`, or the client should retry such
+refusals.
 
 ## Naming templates
 
@@ -355,13 +514,19 @@ its Namespace's annotation `buckety.yolean.se/allowed-name-prefixes`
 re-checks every pass, since the annotation can be withdrawn, and
 then sets `NameNotAllowed=True` and `Ready=False`, keeps the
 backend resource (also under `retentionPolicy: Delete`) without
-reconciling it, and revokes its accesses' principals while keeping
-their Secrets. An empty list allows only annotated prefixes;
-without the key names are unrestricted. A driver may require the
+reconciling it, and revokes its accesses' principals. An access
+keeps its Secret when its driver recreates the revoked principal
+from it (kadm and mysql users, with the Secret's password), so the
+same credential works again when the name is allowed again. A
+revoked credential that cannot come back (a gcs service account key)
+is deleted with its Secret, and resuming mints a new one. An empty
+list allows only annotated prefixes; without the key names are
+unrestricted. A driver may require the
 key (kadm with `securityProtocol`, whose per-access ACLs isolate
 nothing without it): the controller then refuses to start without
-it. Namespaces are read and
-watched only when some backend sets the key.
+it. Namespaces are read for this check only when some backend sets
+the key; they are watched regardless, for `sharedWith` (*Sharing
+across namespaces*).
 
 Each backend carries its own `defaults` map because a single
 cluster can sit in front of backing services in different zones
@@ -649,7 +814,10 @@ backend the CR names rather than the schema the file claims.
 | `Buckety.spec.retentionPolicy` | yes |
 | `Buckety.spec.parameters` | yes, per-key per driver |
 | `Buckety.spec.defaultAccess` | yes |
+| `Buckety.spec.sharedWith` | yes; removing an entry revokes the accesses it admitted |
 | `BucketyAccess.spec.bucketyRef` | no |
+| `BucketyAccess.spec.bucketySelector` | yes (it cannot be added or removed) |
+| `BucketyAccess.spec.backend` | no |
 | `BucketyAccess.spec.credentialsSecretName` | no |
 | `BucketyAccess.spec.role` | yes |
 | `BucketyAccess.spec.parameters` | yes, per-key per driver |
@@ -739,7 +907,8 @@ scenario for it.
 ## Secret output
 
 Every `BucketyAccess` produces one `Secret` of type `Opaque` in
-the same namespace, with flat keys stable per driver. Direct
+the access's namespace (for a shared Buckety, not the Buckety's),
+with flat keys stable per driver. Direct
 `valueFrom.secretKeyRef` and `envFrom.secretRef` work without an
 init-container shim.
 
@@ -767,6 +936,9 @@ identity:
 The resource-type key is the unambiguous handle a consumer uses
 to operate on the resource. The other keys (`bootstrap`,
 `endpoint`, `accessKeyID`, etc.) are connection metadata.
+The one exception is an access with `bucketySelector`, which holds
+many resources and carries no resource-type key (see *Sharing
+across namespaces*).
 
 **Secret name convention.** The Secret name comes from
 `spec.credentialsSecretName` and is consumer-chosen. The
@@ -802,7 +974,10 @@ ACLs by role, and adds keys:
   ca.crt:           <base64>    # PEM CA, with SASL_SSL and a caSecret only
 ```
 
-`bootstrap` is then the backend's `clientBootstrap` when set.
+`bootstrap` is then the backend's `clientBootstrap` when set. An
+access with `bucketySelector` gets the same keys without `topic`
+(see *Sharing across namespaces*), and its user holds the role's
+ACLs on every granted topic.
 `GrantResult.Scoped` is true, `status.principal` is
 `User:<namespace>.<accessName>`, and `RevokeAccess` deletes the
 user's ACLs and credential under every retention policy. The
@@ -1056,9 +1231,11 @@ deletion more conservative.
   gcs SA keys); static shared principals release as before, so
   backend renames do not wedge access teardown.
 - `Buckety` deletion blocks on (a) all referencing
-  `BucketyAccess` being gone — controller does NOT cascade-delete
-  them; it surfaces a `BlockedByAccesses` condition with the
-  offending names — and (b) `DeleteBuckety` succeeding if
+  `BucketyAccess` being gone, in any namespace (accesses with
+  `bucketySelector` do not block, see *Sharing across namespaces*);
+  the controller does NOT cascade-delete them: it surfaces a
+  `BlockedByAccesses` condition with the offending names; and (b)
+  `DeleteBuckety` succeeding if
   `retentionPolicy == Delete` and `status.provenance` is
   `Created` (adopted resources are always retained, see
   *Adoption*).
@@ -1297,7 +1474,10 @@ and the corresponding GHA secret.
   Secret output > gcs driver), but role scoping remains
   unimplemented. The mysql driver is the exception: a user per
   access, scoped by role (see Secret output > mysql driver).
-- Cross-namespace `bucketyRef`.
+- Cross-namespace access without the target's consent:
+  `bucketyRef.namespace` and `bucketySelector` reach only Bucketies
+  whose `sharedWith` admits them. A cluster-scoped access kind is
+  not planned.
 - Quota enforcement.
 - Hot-reload of `buckety-controller.yaml` (envsubst is
   startup-only; rotating credentials requires re-rolling the
@@ -1341,12 +1521,16 @@ contract above:
    `ParameterDrift`, `BlockedByAccesses`, `ScopingNotImplemented`,
    and `NameNotAllowed` (a Buckety whose resolved name is outside
    its backend's `allowedNamePrefixes`; see Naming templates).
-   Maintainer can add more. Implemented `Ready=False` reasons
+   Maintainer can add more: `Excluded` on an access with
+   `bucketySelector` (True while a matched Buckety is not granted).
+   Implemented `Ready=False` reasons
    beyond the failure ones: `Provisioning` (the backend needs a
    moment, e.g. IAM propagation of a fresh service account;
    prompt requeue, bounded), `DeletingContents` and
    `RevokingAccesses` (teardown in progress), `SecretConflict`
-   (the credentials Secret exists and is not ours),
+   (the credentials Secret exists and is not ours), `NotShared` (a
+   `BucketyAccess` whose Buckety in another namespace does not admit
+   it), `InvalidSpec` (a `bucketySelector` the backend cannot serve),
    `BackendResourceExists` (adoption refused), `InspectFailed`.
    Events beyond condition transitions: `Adopted`,
    `RetainedOnDelete`, `DeletionBlocked`, and `PrincipalReplaced`

@@ -408,6 +408,10 @@ func (d *Driver) secretData(db, user, password string) map[string][]byte {
 	}
 }
 
+// RestoresFromSecret (registry.RestoresFromSecret): GrantAccess
+// recreates a dropped user with the password of the access's Secret.
+func (d *Driver) RestoresFromSecret() bool { return true }
+
 // RevokeAccess drops the access's user. Idempotent; an empty
 // principal (never granted) has nothing to drop.
 func (d *Driver) RevokeAccess(ctx context.Context, principal string) error {

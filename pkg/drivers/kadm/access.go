@@ -29,7 +29,8 @@ import (
 //	Writer     topic WRITE, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ, if set
 //	ReadWrite  topic READ, WRITE, DESCRIBE, DESCRIBE_CONFIGS; groups prefixed consumerGroupPrefix READ
 //
-// The topic ACLs are literal on the Buckety's topic. A Writer's
+// The topic ACLs are literal on the Buckety's topic, or with
+// bucketySelector on each granted topic. A Writer's
 // group grant is optional: producers that coordinate through group
 // membership (leader election, work assignment) need it, and without
 // topic READ it cannot consume or commit offsets for the topic. A namespace
@@ -82,6 +83,17 @@ func (d *Driver) NamePrefixesRequired() string {
 	return "kadm with securityProtocol isolates namespaces only when each is confined to its own topic names"
 }
 
+// SupportsSelector (registry.SupportsSelector): one principal holds
+// literal ACLs on any number of topics, so an access with
+// bucketySelector is one user with the role's ACLs on each topic it
+// is granted. Without securityProtocol such an access gets the
+// shared connection details like any other.
+func (d *Driver) SupportsSelector() bool { return true }
+
+// RestoresFromSecret: GrantAccess recreates a revoked user with the
+// password of the access's Secret.
+func (d *Driver) RestoresFromSecret() bool { return true }
+
 // GrantAccess returns the Secret payload for a BucketyAccess.
 //
 // Without securityProtocol: bootstrap and topic, the same for every
@@ -95,15 +107,24 @@ func (d *Driver) NamePrefixesRequired() string {
 // never change a running client's credential; a password written
 // into the Secret is applied to the broker, and deleting the Secret
 // rotates it.
+//
+// For an access with bucketySelector (req.BySelector) the ACLs cover
+// every topic in req.BucketyNames, possibly none, and the Secret has
+// no topic key.
 func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (registry.GrantResult, error) {
+	topics := []string{req.BucketyName}
+	if req.BySelector {
+		topics = req.BucketyNames
+	}
 	if !d.scoped() {
+		data := map[string][]byte{"bootstrap": []byte(d.Bootstrap())}
+		if !req.BySelector {
+			data["topic"] = []byte(req.BucketyName)
+		}
 		return registry.GrantResult{
-			SecretData: map[string][]byte{
-				"bootstrap": []byte(d.Bootstrap()),
-				"topic":     []byte(req.BucketyName),
-			},
-			Principal: v01Principal,
-			Scoped:    false,
+			SecretData: data,
+			Principal:  v01Principal,
+			Scoped:     false,
 		}, nil
 	}
 	if err := d.ValidateAccess(registry.AccessRequest{
@@ -111,8 +132,10 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 	}); err != nil {
 		return registry.GrantResult{}, fmt.Errorf("kadm: %w", err)
 	}
-	if err := d.ValidateResourceName(req.BucketyName); err != nil {
-		return registry.GrantResult{}, fmt.Errorf("kadm: %w", err)
+	for _, t := range topics {
+		if err := d.ValidateResourceName(t); err != nil {
+			return registry.GrantResult{}, fmt.Errorf("kadm: %w", err)
+		}
 	}
 	user, err := userName(req.AccessNamespace, req.AccessName)
 	if err != nil {
@@ -122,7 +145,7 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 		return registry.GrantResult{}, fmt.Errorf("kadm: access %s/%s would be the controller's own user %q", req.AccessNamespace, req.AccessName, user)
 	}
 	principal := "User:" + user
-	want := wantACLs(req.BucketyName, req.Role, req.Parameters[paramConsumerGroupPrefix])
+	want := wantTopicsACLs(topics, req.Role, req.Parameters[paramConsumerGroupPrefix])
 
 	var ca []byte
 	if d.cfg.SecurityProtocol == protocolSASLSSL && d.cfg.CASecret != nil {
@@ -167,11 +190,13 @@ func (d *Driver) GrantAccess(ctx context.Context, req registry.GrantRequest) (re
 
 	data := map[string][]byte{
 		"bootstrap":        []byte(d.Bootstrap()),
-		"topic":            []byte(req.BucketyName),
 		"username":         []byte(user),
 		"password":         []byte(pw),
 		"mechanism":        []byte(mechanism),
 		"securityProtocol": []byte(d.cfg.SecurityProtocol),
+	}
+	if !req.BySelector {
+		data["topic"] = []byte(req.BucketyName)
 	}
 	if ca != nil {
 		data["ca.crt"] = ca
@@ -198,7 +223,7 @@ func (d *Driver) RevokeAccess(ctx context.Context, principal string) error {
 	if !ok || !userRE.MatchString(user) || d.isAdmin(user) {
 		return fmt.Errorf("kadm: refusing to revoke principal %q: the driver mints only User:<namespace>.<accessName>", principal)
 	}
-	if err := d.alignACLs(ctx, principal, nil); err != nil {
+	if err := d.revokeACLs(ctx, principal); err != nil {
 		return err
 	}
 	if err := d.deleteCredential(ctx, user); err != nil {
@@ -391,6 +416,12 @@ func (a acl) String() string {
 
 // wantACLs is the ACL set of role on topic, sorted.
 func wantACLs(topic, role, groupPrefix string) []acl {
+	return wantTopicsACLs([]string{topic}, role, groupPrefix)
+}
+
+// wantTopicsACLs is the ACL set of role on each of topics, with the
+// group grant once, sorted. No topics leaves the group grant alone.
+func wantTopicsACLs(topics []string, role, groupPrefix string) []acl {
 	var ops []kmsg.ACLOperation
 	switch role {
 	case roleReader:
@@ -402,8 +433,15 @@ func wantACLs(topic, role, groupPrefix string) []acl {
 	}
 	ops = append(ops, kmsg.ACLOperationDescribe, kmsg.ACLOperationDescribeConfigs)
 	var out []acl
-	for _, op := range ops {
-		out = append(out, acl{kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral, op})
+	seen := map[string]bool{}
+	for _, topic := range topics {
+		if seen[topic] {
+			continue
+		}
+		seen[topic] = true
+		for _, op := range ops {
+			out = append(out, acl{kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral, op})
+		}
 	}
 	if groupPrefix != "" {
 		out = append(out, acl{kmsg.ACLResourceTypeGroup, groupPrefix, kmsg.ACLResourcePatternTypePrefixed, kmsg.ACLOperationRead})
@@ -419,35 +457,24 @@ func sortACLs(s []acl) {
 // alignACLs makes principal's ALLOW ACLs exactly want: missing ones
 // are created and every other ALLOW naming the principal is deleted,
 // whatever wrote it. DENY entries are left alone, so an operator can
-// quarantine an access without the next pass undoing it; want nil
-// (revocation) deletes them too.
+// quarantine an access without the next pass undoing it, whatever
+// want holds, none included (an access with bucketySelector and no
+// grants).
 func (d *Driver) alignACLs(ctx context.Context, principal string, want []acl) error {
+	return d.applyACLs(ctx, principal, want, false)
+}
+
+// revokeACLs deletes every ACL naming principal, DENY entries too.
+func (d *Driver) revokeACLs(ctx context.Context, principal string) error {
+	return d.applyACLs(ctx, principal, nil, true)
+}
+
+func (d *Driver) applyACLs(ctx context.Context, principal string, want []acl, revoke bool) error {
 	have, err := d.describeACLs(ctx, principal)
 	if err != nil {
 		return err
 	}
-	wanted := map[acl]bool{}
-	for _, a := range want {
-		wanted[a] = true
-	}
-	held := map[acl]bool{}
-	var extraACLs []describedACL
-	for _, a := range have {
-		if a.exact && wanted[a.acl] {
-			held[a.acl] = true
-			continue
-		}
-		if a.permission == kmsg.ACLPermissionTypeDeny && want != nil {
-			continue
-		}
-		extraACLs = append(extraACLs, a)
-	}
-	var missing []acl
-	for _, a := range want {
-		if !held[a] {
-			missing = append(missing, a)
-		}
-	}
+	missing, extraACLs := planACLs(have, want, revoke)
 	log := logr.FromContextOrDiscard(ctx)
 	if len(missing) > 0 {
 		if err := d.createACLs(ctx, principal, missing); err != nil {
@@ -462,6 +489,36 @@ func (d *Driver) alignACLs(ctx context.Context, principal string, want []acl) er
 		log.Info("kadm: ACLs deleted", "principal", principal, "acls", describedStrings(extraACLs))
 	}
 	return nil
+}
+
+// planACLs compares the ACLs the broker holds for a principal with
+// want: which to create and which to delete. DENY entries are deleted
+// only when revoke.
+func planACLs(have []describedACL, want []acl, revoke bool) (missing []acl, extra []describedACL) {
+	wanted := map[acl]bool{}
+	for _, a := range want {
+		wanted[a] = true
+	}
+	held := map[acl]bool{}
+	for _, a := range have {
+		if !revoke && a.exact && wanted[a.acl] {
+			held[a.acl] = true
+			continue
+		}
+		if !revoke && a.permission == kmsg.ACLPermissionTypeDeny {
+			continue
+		}
+		extra = append(extra, a)
+	}
+	if revoke {
+		return nil, extra
+	}
+	for _, a := range want {
+		if !held[a] {
+			missing = append(missing, a)
+		}
+	}
+	return missing, extra
 }
 
 // describedACL is an ACL the broker holds for the principal. exact

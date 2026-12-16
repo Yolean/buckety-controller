@@ -29,6 +29,10 @@ func populatedBuckety() *Buckety {
 				Role:                  RoleReadWrite,
 				CredentialsSecretName: "orders-topic",
 			},
+			SharedWith: []SharedWith{{
+				NamespaceSelector: metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}},
+				Roles:             []Role{RoleReader},
+			}},
 		},
 		Status: BucketyStatus{
 			ObservedGeneration:  2,
@@ -53,10 +57,13 @@ func populatedAccess() *BucketyAccess {
 			CredentialsSecretName: "orders-reader",
 			Role:                  RoleReader,
 			Parameters:            map[string]string{"consumerGroupPrefix": "x-"},
+			BucketySelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app": "x"}},
 		},
 		Status: BucketyAccessStatus{
 			ObservedGeneration: 1,
 			Principal:          "kadm-root",
+			Grants:             []Grant{{Namespace: "a", Name: "b", Resource: "a.b"}},
+			Excluded:           []Exclusion{{Namespace: "c", Name: "d", Reason: "NotShared"}},
 			Conditions: []metav1.Condition{{
 				Type: "Ready", Status: metav1.ConditionTrue,
 				Reason: "SecretMinted",
@@ -74,6 +81,8 @@ func TestBucketyDeepCopyDoesNotAlias(t *testing.T) {
 	orig.Labels["yolean.se/generation"] = "mutated"
 	orig.Spec.Parameters["partitions"] = "mutated"
 	orig.Spec.DefaultAccess.CredentialsSecretName = "mutated"
+	orig.Spec.SharedWith[0].NamespaceSelector.MatchLabels["team"] = "mutated"
+	orig.Spec.SharedWith[0].Roles[0] = "mutated"
 	orig.Status.Conditions[0].Reason = "mutated"
 	if reflect.DeepEqual(orig, cp) {
 		t.Fatal("mutation propagated nowhere; test fixture is broken")
@@ -91,6 +100,9 @@ func TestBucketyAccessDeepCopyDoesNotAlias(t *testing.T) {
 		t.Fatal("copy differs from original before mutation")
 	}
 	orig.Spec.Parameters["consumerGroupPrefix"] = "mutated"
+	orig.Spec.BucketySelector.MatchLabels["app"] = "mutated"
+	orig.Status.Grants[0].Resource = "mutated"
+	orig.Status.Excluded[0].Reason = "mutated"
 	orig.Status.Conditions[0].Reason = "mutated"
 	fresh := populatedAccess()
 	if !reflect.DeepEqual(fresh, cp) {

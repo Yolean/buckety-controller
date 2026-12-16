@@ -1,12 +1,14 @@
 // Package webhook implements the single validating admission
 // webhook for Buckety + BucketyAccess. SPEC §Non-goals says no
 // cross-resource invariants; this webhook focuses on per-resource
-// parameter validation and naming-template resolution. It reads two
+// parameter validation and naming-template resolution. It reads
 // other objects: a BucketyAccess's Buckety, to find the driver that
-// validates the access, and a Buckety's Namespace, for the name
-// prefixes it may use. Both come from the manager's cache, and from
-// the API server when the cache lacks the object or its answer would
-// deny (Validator.Live).
+// validates the access and, in another namespace, whether its
+// sharedWith admits the access; the access's Namespace, for the
+// labels sharedWith selects on; and a Buckety's Namespace, for the
+// name prefixes it may use. They come from the manager's cache, and
+// from the API server when the cache lacks the object or its answer
+// would deny (Validator.Live).
 //
 // CRD-level CEL handles immutability of spec.backend / spec.name /
 // bucketyRef / credentialsSecretName, so the webhook does not
@@ -35,6 +37,7 @@ import (
 	bucketyv1 "github.com/Yolean/buckety-controller/pkg/api/v1alpha1"
 	"github.com/Yolean/buckety-controller/pkg/config"
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
+	"github.com/Yolean/buckety-controller/pkg/sharing"
 )
 
 // Validator is the single handler the controller registers at
@@ -102,6 +105,12 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
+	}
+
+	// Backend-independent, so checked before the backend lookup
+	// that lets an UPDATE through without one.
+	if err := sharing.ValidateSharedWith(bky.Spec.SharedWith); err != nil {
+		return admission.Denied(err.Error())
 	}
 
 	backend, ok := v.Config.Lookup(bky.Spec.Backend)
@@ -238,22 +247,42 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 		// The finalizer removal after revocation; see validateBuckety.
 		return admission.Allowed("")
 	}
-	if access.Spec.BucketyRef.Name == "" {
-		return admission.Denied("spec.bucketyRef.name is required")
-	}
 	if access.Spec.CredentialsSecretName == "" {
 		return admission.Denied("spec.credentialsSecretName is required")
+	}
+	if sharing.Selects(&access) {
+		if access.Spec.BucketyRef.Name != "" || access.Spec.BucketyRef.Namespace != "" {
+			return admission.Denied("set either spec.bucketyRef or spec.bucketySelector, not both")
+		}
+		if access.Spec.Backend == "" {
+			return admission.Denied("spec.backend is required with spec.bucketySelector: one credential belongs to one backend")
+		}
+		if _, err := sharing.Selector(&access); err != nil {
+			return admission.Denied(err.Error())
+		}
+	} else {
+		if access.Spec.BucketyRef.Name == "" {
+			return admission.Denied("spec.bucketyRef.name is required")
+		}
+		if access.Spec.Backend != "" {
+			return admission.Denied("spec.backend is only for spec.bucketySelector; a bucketyRef access uses its Buckety's backend")
+		}
 	}
 	if req.Operation == admissionv1.Update && len(req.OldObject.Raw) > 0 {
 		var old bucketyv1.BucketyAccess
 		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
-		if old.Spec.Role == access.Spec.Role && equality.Semantic.DeepEqual(old.Spec.Parameters, access.Spec.Parameters) {
-			// Nothing the driver validates changed: finalizer and
-			// label updates stay possible when the rules changed.
+		if old.Spec.Role == access.Spec.Role && equality.Semantic.DeepEqual(old.Spec.Parameters, access.Spec.Parameters) &&
+			equality.Semantic.DeepEqual(old.Spec.BucketySelector, access.Spec.BucketySelector) {
+			// Nothing the driver or sharedWith decides on changed:
+			// finalizer and label updates stay possible when the
+			// rules changed.
 			return admission.Allowed("")
 		}
+	}
+	if sharing.Selects(&access) {
+		return v.validateSelectorAccess(&access, req.Operation)
 	}
 	// The driver validates the access once its Buckety exists. The
 	// Buckety may legitimately not exist yet (applied together, or
@@ -263,7 +292,7 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 	if v.Reader == nil {
 		return admission.Allowed("")
 	}
-	if access.Labels[bucketyv1.LabelImplicit] == "true" {
+	if sharing.ClaimsImplicit(&access) {
 		// The controller's own write of a defaultAccess, validated with
 		// its Buckety. A defaultAccess admitted under earlier rules
 		// must not loop on denied creates: its reconciler surfaces
@@ -271,7 +300,7 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 		return admission.Allowed("")
 	}
 	var bky bucketyv1.Buckety
-	if err := v.get(ctx, client.ObjectKey{Namespace: access.Namespace, Name: access.Spec.BucketyRef.Name}, &bky); err != nil {
+	if err := v.get(ctx, client.ObjectKey{Namespace: sharing.RefNamespace(&access), Name: access.Spec.BucketyRef.Name}, &bky); err != nil {
 		if apierrors.IsNotFound(err) {
 			// Not in the API server either (v.get): the Buckety does
 			// not exist yet, and the reconciler validates the access
@@ -279,6 +308,16 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 			return admission.Allowed("")
 		}
 		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	if bky.Namespace != access.Namespace {
+		admitted, err := v.admitted(ctx, &access, &bky)
+		if err != nil {
+			return admission.Errored(http.StatusInternalServerError, err)
+		}
+		if !admitted {
+			return admission.Denied(fmt.Sprintf("spec.bucketyRef: Buckety %s/%s does not share with namespace %q as %s; its spec.sharedWith must select the namespace and list the role",
+				bky.Namespace, bky.Name, access.Namespace, sharing.Role(&access)))
+		}
 	}
 	backendName := bky.Status.Backend
 	if backendName == "" {
@@ -297,6 +336,69 @@ func (v *Validator) validateAccess(ctx context.Context, req admission.Request) a
 		return admission.Denied(err.Error())
 	}
 	return admission.Allowed("")
+}
+
+// validateSelectorAccess validates an access with bucketySelector
+// against its backend. The Bucketies it will match need not exist
+// yet; which of them admit it is the reconciler's decision, on every
+// pass.
+func (v *Validator) validateSelectorAccess(access *bucketyv1.BucketyAccess, op admissionv1.Operation) admission.Response {
+	backend, ok := v.Config.Lookup(access.Spec.Backend)
+	if !ok {
+		// As for a Buckety: an existing object stays updatable when
+		// its backend is gone, and the reconciler surfaces it.
+		if op == admissionv1.Create {
+			return admission.Denied(fmt.Sprintf("spec.backend %q is not registered in buckety-controller.yaml", access.Spec.Backend))
+		}
+		return admission.Allowed("backend missing but resource pre-exists; reconciler will surface BackendUnavailable")
+	}
+	if !registry.SupportsSelector(backend.Driver) {
+		return admission.Denied(fmt.Sprintf("spec.bucketySelector: backend %q (driver %q) grants one principal only one resource", access.Spec.Backend, backend.Driver.Name()))
+	}
+	if err := registry.ValidateAccess(backend.Driver, registry.AccessRequest{
+		Namespace:  access.Namespace,
+		Name:       access.Name,
+		Role:       string(access.Spec.Role),
+		Parameters: access.Spec.Parameters,
+	}); err != nil {
+		return admission.Denied(err.Error())
+	}
+	return admission.Allowed("")
+}
+
+// admitted reports whether bky's sharedWith admits access
+// (sharing.Admits). The cache answers an admission; a denial is
+// confirmed by live reads of the Namespace and the Buckety, which
+// may have been applied together with the access.
+func (v *Validator) admitted(ctx context.Context, access *bucketyv1.BucketyAccess, bky *bucketyv1.Buckety) (bool, error) {
+	if v.Reader == nil {
+		return false, errors.New("no reader for the access's Namespace")
+	}
+	for i, rd := range []client.Reader{v.Reader, v.Live} {
+		if rd == nil {
+			break
+		}
+		var ns corev1.Namespace
+		err := rd.Get(ctx, client.ObjectKey{Name: access.Namespace}, &ns)
+		if apierrors.IsNotFound(err) && i == 0 && v.Live != nil {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read Namespace %q for sharedWith: %w", access.Namespace, err)
+		}
+		target := bky
+		if i > 0 {
+			var live bucketyv1.Buckety
+			if err := rd.Get(ctx, client.ObjectKeyFromObject(bky), &live); err != nil {
+				return false, err
+			}
+			target = &live
+		}
+		if sharing.Admits(target, access.Namespace, ns.Labels, sharing.Role(access)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // errReadNamespace marks a failure to read the Namespace, as
