@@ -394,7 +394,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		status.Set(&bky.Status.Conditions, "Reconciling", metav1.ConditionFalse, "ParameterTemplate", "spec change required", bky.Generation)
 		return ctrl.Result{}, r.patchStatus(ctx, &bky, baseBky)
 	}
-	if err := backend.Driver.ValidateParameters(effective); err != nil {
+	if err := validateEffective(backend.Driver, effective); err != nil {
 		r.surface(&bky, baseBky, "Ready", metav1.ConditionFalse, "InvalidParameters", err.Error(), corev1.EventTypeWarning)
 		status.Set(&bky.Status.Conditions, "Reconciling", metav1.ConditionFalse, "InvalidParameters", "spec change required", bky.Generation)
 		return ctrl.Result{}, r.patchStatus(ctx, &bky, baseBky)
@@ -409,6 +409,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		BucketyName: bky.Name,
 		OnChange: func(c registry.Change) {
 			r.reportChange(ctx, &bky, c)
+		},
+		OnSnippetDrift: func(drift []string) {
+			r.reportSnippetDrift(&bky, baseBky, drift)
 		},
 	}); err != nil {
 		if registry.IsParameterDrift(err) {
@@ -434,7 +437,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
 		log.Error(err, "driver.EnsureBuckety failed")
-		r.surface(&bky, baseBky, "Ready", metav1.ConditionFalse, "EnsureFailed", err.Error(), corev1.EventTypeWarning)
+		reason := "EnsureFailed"
+		if registry.IsSnippetError(err) {
+			reason = "SnippetError"
+		}
+		r.surface(&bky, baseBky, "Ready", metav1.ConditionFalse, reason, err.Error(), corev1.EventTypeWarning)
 		_ = r.patchStatus(ctx, &bky, baseBky)
 		return ctrl.Result{}, err
 	}
@@ -733,6 +740,32 @@ func (r *Reconciler) reportChange(ctx context.Context, bky *bucketyv1.Buckety, c
 		r.Recorder.Event(bky, corev1.EventTypeNormal, c.Reason,
 			fmt.Sprintf("%s: %s -> %s on %q", c.Parameter, old, c.New, bky.Status.BackendResourceName))
 	}
+}
+
+// validateEffective is the reconciler's parameter check on the
+// effective view: the driver's validation and the keys it requires.
+func validateEffective(d registry.Driver, params map[string]string) error {
+	if err := d.ValidateParameters(params); err != nil {
+		return err
+	}
+	return registry.CheckRequiredParameters(d, params)
+}
+
+// reportSnippetDrift sets the SnippetDrift condition from a driver's
+// comparison of the backend resource with its snippets
+// (registry.EnsureRequest OnSnippetDrift). It is a report: Ready is
+// left to the rest of the pass, and the Event fires on a transition
+// only.
+func (r *Reconciler) reportSnippetDrift(bky, base *bucketyv1.Buckety, drift []string) {
+	if len(drift) == 0 {
+		meta.RemoveStatusCondition(&bky.Status.Conditions, "SnippetDrift")
+		return
+	}
+	msg := fmt.Sprintf("%q differs from what its snippets make today (applied at creation only, not changed by the controller): %s",
+		bky.Status.BackendResourceName, strings.Join(drift, "; "))
+	status.Event(r.Recorder, bky, base.Status.Conditions, "SnippetDrift", metav1.ConditionTrue, "Differs",
+		corev1.EventTypeNormal, "SnippetDrift", msg)
+	status.Set(&bky.Status.Conditions, "SnippetDrift", metav1.ConditionTrue, "Differs", msg, bky.Generation)
 }
 
 func (r *Reconciler) surfaceBackendUnavailable(ctx context.Context, bky, base *bucketyv1.Buckety, reason, msg string) (ctrl.Result, error) {

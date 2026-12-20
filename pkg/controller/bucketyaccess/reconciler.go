@@ -305,6 +305,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	return r.grant(ctx, req, &access, baseAccess, backend, registry.GrantRequest{
 		BucketyName:       bky.Status.BackendResourceName,
+		BucketyNamespace:  bky.Namespace,
 		BucketyParameters: bkyParams,
 	}, nil)
 }

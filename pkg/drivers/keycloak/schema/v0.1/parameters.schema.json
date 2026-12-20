@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "keycloak driver Buckety parameters",
+  "description": "Schema for Buckety.spec.parameters when the resolved driver is keycloak. All values are strings per the CRD contract. Beyond realm and features, the backend declares the keys its snippets use (config snippets.parameters), each with a type; admission checks them against the declaration, which this schema cannot see. Nothing is immutable, but realm snippets and declared values apply when the realm is created only: admission warns on such changes, and the SnippetDrift condition reports where a realm differs from its snippets.",
+  "type": "object",
+  "additionalProperties": {"type": "string"},
+  "properties": {
+    "realm": {
+      "type": "string",
+      "pattern": "^[-._a-zA-Z0-9]+(,[-._a-zA-Z0-9]+)*$",
+      "description": "Required (here or as a backend parameter default). Comma-separated keys of the snippets ConfigMap, merged in order at the top level into the realm's representation at creation: arrays append, any other value replaces."
+    },
+    "features": {
+      "type": "string",
+      "pattern": "^[-._a-zA-Z0-9]+(,[-._a-zA-Z0-9]+)*$",
+      "description": "Comma-separated keys of feature snippets: partial import requests (users, groups, clients, roles, identityProviders), each imported in order with ifResourceExists SKIP, and again on a later pass when something it defines is missing."
+    }
+  }
+}

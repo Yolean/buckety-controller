@@ -132,6 +132,15 @@ type EnsureRequest struct {
 	// increases, topic config alters) stay visible even though they
 	// need no human decision.
 	OnChange func(Change)
+	// OnSnippetDrift, when non-nil, receives the outcome of a
+	// driver's comparison of the backend resource with what its
+	// snippets would make today (the keycloak driver): one
+	// human-readable entry per differing key, none when nothing
+	// differs. A driver that did not compare on this pass does not
+	// call it. Drift reported here is a report, not a failure: the
+	// reconciler sets the SnippetDrift condition and leaves Ready
+	// alone, unlike ErrParameterDrift.
+	OnSnippetDrift func(drift []string)
 }
 
 // Change describes one in-place modification reported through
@@ -180,6 +189,10 @@ type GrantRequest struct {
 	// users) derive its name from them; the others ignore them.
 	AccessNamespace string
 	AccessName      string
+	// BucketyNamespace is the namespace of the referenced Buckety,
+	// which differs from AccessNamespace for a shared Buckety. Empty
+	// when BySelector.
+	BucketyNamespace string
 	// Role is BucketyAccess.spec.role. v1alpha1 drivers
 	// typically ignore this and return Scoped=false.
 	Role string
@@ -335,6 +348,66 @@ func UseSecretReader(d Driver, r SecretReader) {
 	}
 }
 
+// ConfigMapReader returns the data of the ConfigMap name in the
+// controller's own namespace. The controller reads it from the API
+// server uncached, which RBAC on that one object by resourceNames
+// allows.
+type ConfigMapReader func(ctx context.Context, name string) (map[string]string, error)
+
+// UseConfigMapReader hands r to drivers with the optional capability
+// UseConfigMapReader(ConfigMapReader): drivers that read platform
+// material from a ConfigMap, such as the keycloak driver's snippets.
+// Drivers without it are skipped. Called once at startup, before the
+// manager starts.
+func UseConfigMapReader(d Driver, r ConfigMapReader) {
+	if u, ok := d.(interface{ UseConfigMapReader(ConfigMapReader) }); ok {
+		u.UseConfigMapReader(r)
+	}
+}
+
+// UseBackendDefaults hands the backend entry's defaults map to
+// drivers with the optional capability
+// UseBackendDefaults(map[string]string), which resolve ${backend.X}
+// themselves (the keycloak driver's snippet templates). Drivers
+// without it are skipped. config.Load calls it once per backend.
+func UseBackendDefaults(d Driver, defaults map[string]string) {
+	if u, ok := d.(interface{ UseBackendDefaults(map[string]string) }); ok {
+		u.UseBackendDefaults(defaults)
+	}
+}
+
+// CheckRequiredParameters reports a key that drivers with the
+// optional capability RequiredParameters() []string require and the
+// effective parameters lack. It is checked on the merged view only
+// (admission and reconcile), never on backend defaults alone, so a
+// required key may come from either.
+func CheckRequiredParameters(d Driver, params map[string]string) error {
+	r, ok := d.(interface{ RequiredParameters() []string })
+	if !ok {
+		return nil
+	}
+	for _, k := range r.RequiredParameters() {
+		if _, ok := params[k]; !ok {
+			return fmt.Errorf("parameters.%s is required (in spec.parameters or as a backend parameter default)", k)
+		}
+	}
+	return nil
+}
+
+// UpdateWarnings returns admission warnings for an accepted change
+// of a Buckety's effective parameters from old to new, from drivers
+// with the optional capability
+// UpdateWarnings(old, new map[string]string) []string: changes the
+// driver accepts but will not apply to an existing resource.
+func UpdateWarnings(d Driver, oldParams, newParams map[string]string) []string {
+	if w, ok := d.(interface {
+		UpdateWarnings(old, new map[string]string) []string
+	}); ok {
+		return w.UpdateWarnings(oldParams, newParams)
+	}
+	return nil
+}
+
 // NamePrefixesRequired returns why a backend on d must set
 // allowedNamePrefixes, or "" when it need not: drivers with the
 // optional capability NamePrefixesRequired() string, such as kadm
@@ -365,6 +438,25 @@ func (e *ErrParameterDrift) Error() string {
 func IsParameterDrift(err error) bool {
 	var d *ErrParameterDrift
 	return errors.As(err, &d)
+}
+
+// ErrSnippet is the typed error a driver returns when snippets it
+// reads cannot be used: a missing ConfigMap or key, a document that
+// is not what the driver needs, or a placeholder that does not
+// render. The controller surfaces it as Ready=False with reason
+// SnippetError, distinct from a failure of the backend.
+type ErrSnippet struct {
+	Err error
+}
+
+func (e *ErrSnippet) Error() string { return "snippet error: " + e.Err.Error() }
+
+func (e *ErrSnippet) Unwrap() error { return e.Err }
+
+// IsSnippetError reports whether err is or wraps an ErrSnippet.
+func IsSnippetError(err error) bool {
+	var s *ErrSnippet
+	return errors.As(err, &s)
 }
 
 // ErrProvisioningInProgress is the typed error EnsureBuckety

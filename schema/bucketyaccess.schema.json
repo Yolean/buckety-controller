@@ -1,7 +1,7 @@
 {
   "$id": "https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess.schema.json",
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "description": "Standalone editor schema for a BucketyAccess. Driver-specific spec.parameters validation happens at admission; this schema leaves it unconstrained. SPECIALIZE by switching the $schema URL suffix: bucketyaccess-kadm.",
+  "description": "Standalone editor schema for a BucketyAccess. Driver-specific spec.parameters validation happens at admission; this schema leaves it unconstrained. SPECIALIZE by switching the $schema URL suffix: bucketyaccess-kadm, bucketyaccess-keycloak.",
   "properties": {
     "apiVersion": {
       "enum": [

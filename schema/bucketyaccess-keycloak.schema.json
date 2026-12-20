@@ -1,0 +1,265 @@
+{
+  "$id": "https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Standalone editor schema for a BucketyAccess whose Buckety's backend resolves to the keycloak driver: the access reads the secret of a confidential client the Buckety's snippets define. Admission also requires spec.role Reader. GENERALIZE to bucketyaccess for no parameter constraints.",
+  "properties": {
+    "apiVersion": {
+      "enum": [
+        "buckety.yolean.se/v1alpha1"
+      ],
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "BucketyAccess"
+      ],
+      "type": "string"
+    },
+    "metadata": {
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "properties": {
+        "backend": {
+          "description": "Required with bucketySelector: the backend whose\nBucketies are matched, since one credential belongs\nto one backend. Immutable.\n",
+          "minLength": 1,
+          "type": "string"
+        },
+        "bucketyRef": {
+          "description": "Reference to one Buckety, in this access's namespace\nunless namespace is set. A Buckety in another\nnamespace must admit this access in its\nspec.sharedWith. Immutable.\n",
+          "properties": {
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "namespace": {
+              "maxLength": 63,
+              "minLength": 1,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "bucketySelector": {
+          "description": "Makes this access one principal over every Buckety,\nin any namespace, whose labels this selector matches,\nthat is on spec.backend and whose sharedWith admits\nthis access's namespace and role (Bucketies in this\nnamespace need no sharedWith). Must not be empty.\nMutable. The Secret carries no resource-type key;\nstatus.grants lists the Bucketies granted. Supported\nby the kadm driver only.\n",
+          "properties": {
+            "matchExpressions": {
+              "items": {
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "operator": {
+                    "enum": [
+                      "In",
+                      "NotIn",
+                      "Exists",
+                      "DoesNotExist"
+                    ],
+                    "type": "string"
+                  },
+                  "values": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 256,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "key",
+                  "operator"
+                ],
+                "type": "object"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "matchLabels": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "maxProperties": 64,
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "credentialsSecretName": {
+          "description": "Name of the Secret to mint in this namespace.\nImmutable.\n",
+          "minLength": 1,
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": false,
+          "description": "Schema for BucketyAccess.spec.parameters when the referenced Buckety's backend resolves to the keycloak driver. The access reads the secret of a confidential client the Buckety's snippets define; spec.role must be Reader.",
+          "properties": {
+            "clientId": {
+              "description": "The client whose secret the access reads, resolved with the Buckety's snippet variables: ${name} (the realm), ${namespace}, ${backend.X} and ${parameters['key']}, e.g. ${name}-openid. It must be a client of the Buckety's rendered realm or feature snippets, and confidential.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "clientId"
+          ],
+          "title": "keycloak driver BucketyAccess parameters",
+          "type": "object"
+        },
+        "role": {
+          "default": "ReadWrite",
+          "description": "In v1alpha1 all roles receive identical credentials\n(no per-consumer scoping). Drivers surface a\nScopingNotImplemented condition rather than silently\ntreating Reader as ReadWrite.\n",
+          "enum": [
+            "Reader",
+            "Writer",
+            "ReadWrite"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "credentialsSecretName"
+      ],
+      "type": "object"
+    },
+    "status": {
+      "properties": {
+        "conditions": {
+          "items": {
+            "properties": {
+              "lastTransitionTime": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "observedGeneration": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "True",
+                  "False",
+                  "Unknown"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "status",
+              "lastTransitionTime",
+              "reason",
+              "message"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "excluded": {
+          "description": "With bucketySelector: the Bucketies the selector\nmatches that are not granted, and why (NotShared,\nOtherBackend, NotProvisioned, NotReady,\nNameNotAllowed, Deleting).\n",
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace",
+              "name",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "grants": {
+          "description": "With bucketySelector: the Bucketies this access's\nprincipal was last granted.\n",
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "resource": {
+                "description": "The Buckety's status.backendResourceName.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace",
+              "name",
+              "resource"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "observedGeneration": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "principal": {
+          "description": "Backend-side identity granted access. In v1alpha1\nwith no per-consumer scoping this is typically\nthe backend's root principal.\n",
+          "type": "string"
+        },
+        "principalRevocable": {
+          "description": "Whether principal names a credential the driver\nminted for this access and must revoke\nbackend-side (a gcs SA key). Deletion with the\nbackend missing from config blocks only for\nrevocable principals.\n",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "BucketyAccess (keycloak)",
+  "type": "object"
+}

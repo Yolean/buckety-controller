@@ -20,8 +20,17 @@ var parameterDrift = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Help: "1 while the Buckety's ParameterDrift condition is True (backend state the driver cannot reconcile in place, e.g. a Kafka partition shrink request), 0 otherwise.",
 }, []string{"namespace", "buckety", "backend"})
 
+// snippetDrift mirrors each Buckety's SnippetDrift condition the same
+// way: 1 while the backend resource differs from what its snippets
+// make today (a report the keycloak driver makes; Ready is
+// unaffected), 0 otherwise.
+var snippetDrift = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "buckety_snippet_drift",
+	Help: "1 while the Buckety's SnippetDrift condition is True (the backend resource differs from what its snippets would make today, which the controller reports and does not change), 0 otherwise.",
+}, []string{"namespace", "buckety", "backend"})
+
 func init() {
-	crmetrics.Registry.MustRegister(parameterDrift)
+	crmetrics.Registry.MustRegister(parameterDrift, snippetDrift)
 }
 
 // recordDrift sets the drift gauge from the conditions the
@@ -37,10 +46,16 @@ func recordDrift(bky *bucketyv1.Buckety) {
 		v = 1
 	}
 	parameterDrift.WithLabelValues(bky.Namespace, bky.Name, bky.Spec.Backend).Set(v)
+	sv := 0.0
+	if meta.IsStatusConditionTrue(bky.Status.Conditions, "SnippetDrift") {
+		sv = 1
+	}
+	snippetDrift.WithLabelValues(bky.Namespace, bky.Name, bky.Spec.Backend).Set(sv)
 }
 
 // forgetDrift removes the drift series of a Buckety that no longer
 // exists.
 func forgetDrift(namespace, name string) {
 	parameterDrift.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "buckety": name})
+	snippetDrift.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "buckety": name})
 }

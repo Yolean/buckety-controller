@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "keycloak driver BucketyAccess parameters",
+  "description": "Schema for BucketyAccess.spec.parameters when the referenced Buckety's backend resolves to the keycloak driver. The access reads the secret of a confidential client the Buckety's snippets define; spec.role must be Reader.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["clientId"],
+  "properties": {
+    "clientId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The client whose secret the access reads, resolved with the Buckety's snippet variables: ${name} (the realm), ${namespace}, ${backend.X} and ${parameters['key']}, e.g. ${name}-openid. It must be a client of the Buckety's rendered realm or feature snippets, and confidential."
+    }
+  }
+}

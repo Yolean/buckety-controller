@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"go.uber.org/zap/zapcore"
@@ -50,6 +51,7 @@ import (
 	// this import list.
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/gcs"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/kadm"
+	_ "github.com/Yolean/buckety-controller/pkg/drivers/keycloak"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/mysql"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/s3"
 )
@@ -129,8 +131,13 @@ func main() {
 	// broker CA) read them uncached: the Secret cache holds only
 	// minted Secrets.
 	secrets := secretReader(mgr.GetAPIReader())
+	// ConfigMaps a driver reads (keycloak snippets) are in the
+	// controller's own namespace, read uncached by name: RBAC grants
+	// get on the named objects only.
+	configMaps := configMapReader(mgr.GetAPIReader(), ownNamespace())
 	for _, b := range loaded.Backends {
 		registry.UseSecretReader(b.Driver, secrets)
+		registry.UseConfigMapReader(b.Driver, configMaps)
 	}
 
 	if err := (&bucketyctrl.Reconciler{
@@ -264,6 +271,37 @@ func secretReader(r client.Reader) registry.SecretReader {
 		}
 		return s.Data, nil
 	}
+}
+
+// configMapReader reads a ConfigMap's data in namespace through r.
+func configMapReader(r client.Reader, namespace string) registry.ConfigMapReader {
+	return func(ctx context.Context, name string) (map[string]string, error) {
+		if namespace == "" {
+			return nil, fmt.Errorf("the controller's namespace is unknown: set POD_NAMESPACE, or run with a service account token mounted")
+		}
+		var cm corev1.ConfigMap
+		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &cm); err != nil {
+			return nil, err
+		}
+		return cm.Data, nil
+	}
+}
+
+// serviceAccountNamespaceFile is where a pod's mounted service
+// account token states the pod's namespace.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// ownNamespace is the controller's namespace: POD_NAMESPACE when set,
+// else the mounted service account's, else empty.
+func ownNamespace() string {
+	if ns := os.Getenv("POD_NAMESPACE"); ns != "" {
+		return ns
+	}
+	b, err := os.ReadFile(serviceAccountNamespaceFile)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func backendNames(l *config.Loaded) []string {
