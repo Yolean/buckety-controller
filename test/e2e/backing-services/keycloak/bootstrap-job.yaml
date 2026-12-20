@@ -1,0 +1,52 @@
+# Creates the controller's client in the master realm, as a platform
+# does once: confidential, service account only, and the service
+# account holds the master realm's create-realm role and nothing else.
+# Keycloak gives the creator of a realm the roles of that realm's
+# <realm>-realm client, which is what lets the controller manage the
+# realms it made and no others. Keycloak versions that check the admin
+# API's audience (26.8 does) also need the client scope kc-admin-api
+# as a default scope of the client, which is what puts the admin API
+# into its tokens' aud. Idempotent.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-bootstrap
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: kcadm
+        image: quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+        env:
+        - name: KC_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-admin
+              key: password
+        - name: BUCKETY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-buckety
+              key: client-secret
+        command: [bash, -ec]
+        args:
+        - |
+          kcadm() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+          kcadm config credentials --server http://keycloak.keycloak.svc.cluster.local:8080 \
+            --realm master --user admin --password "$KC_ADMIN_PASSWORD" >/dev/null
+          id="$(kcadm get clients -r master -q clientId=buckety --fields id --format csv --noquotes)"
+          if [ -z "$id" ]; then
+            kcadm create clients -r master -s clientId=buckety -s enabled=true \
+              -s publicClient=false -s serviceAccountsEnabled=true \
+              -s standardFlowEnabled=false -s directAccessGrantsEnabled=false \
+              -s "secret=$BUCKETY_CLIENT_SECRET"
+          fi
+          kcadm add-roles -r master --uusername service-account-buckety --rolename create-realm
+          id="$(kcadm get clients -r master -q clientId=buckety --fields id --format csv --noquotes)"
+          scope="$(kcadm get client-scopes -r master --fields id,name --format csv --noquotes | sed -n 's/^\([^,]*\),kc-admin-api$/\1/p')"
+          if [ -n "$scope" ]; then
+            kcadm update "clients/$id/default-client-scopes/$scope" -r master
+          fi
+          echo "client buckety ready in realm master"
