@@ -1,0 +1,74 @@
+# Both sites send from the shared address before either is deleted,
+# retrying 401 until the bridge has loaded both accounts: from then
+# on a 401 for either key means its account is gone from the file
+# the bridge has. Keys are read from the mounted files and never
+# printed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: both-send
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: site-a
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        env:
+        - name: ENDPOINT
+          valueFrom: { secretKeyRef: { name: site-a, key: endpoint } }
+        - name: MAILBOX
+          valueFrom: { secretKeyRef: { name: site-a, key: mailbox } }
+        command: [sh, -ec]
+        args:
+        - |
+          printf 'Authorization: Bearer %s\n' "$(cat /creds/apiKey)" >/tmp/auth
+          for i in $(seq 1 60); do
+            code="$(curl -sS -o /tmp/answer -w '%{http_code}' --cacert /creds/ca.crt \
+              -H @/tmp/auth -H 'Content-Type: application/json' \
+              --data "{\"personalizations\":[{\"to\":[{\"email\":\"to@example.net\"}]}],\"from\":{\"email\":\"$MAILBOX\"},\"subject\":\"shared-sender site-a before\",\"content\":[{\"type\":\"text/plain\",\"value\":\"sent by site-a\"}]}" \
+              "$ENDPOINT/v3/mail/send")"
+            [ "$code" = 401 ] || break
+            echo "attempt $i: 401, the bridge has not loaded the account yet"
+            sleep 3
+          done
+          [ "$code" = 202 ] || { echo "site-a: send as $MAILBOX: $code"; cat /tmp/answer; exit 1; }
+          echo "site-a: send as $MAILBOX: 202"
+        volumeMounts:
+        - name: site-a
+          mountPath: /creds
+          readOnly: true
+      - name: site-b
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        env:
+        - name: ENDPOINT
+          valueFrom: { secretKeyRef: { name: site-b, key: endpoint } }
+        - name: MAILBOX
+          valueFrom: { secretKeyRef: { name: site-b, key: mailbox } }
+        command: [sh, -ec]
+        args:
+        - |
+          printf 'Authorization: Bearer %s\n' "$(cat /creds/apiKey)" >/tmp/auth
+          for i in $(seq 1 60); do
+            code="$(curl -sS -o /tmp/answer -w '%{http_code}' --cacert /creds/ca.crt \
+              -H @/tmp/auth -H 'Content-Type: application/json' \
+              --data "{\"personalizations\":[{\"to\":[{\"email\":\"to@example.net\"}]}],\"from\":{\"email\":\"$MAILBOX\"},\"subject\":\"shared-sender site-b before\",\"content\":[{\"type\":\"text/plain\",\"value\":\"sent by site-b\"}]}" \
+              "$ENDPOINT/v3/mail/send")"
+            [ "$code" = 401 ] || break
+            echo "attempt $i: 401, the bridge has not loaded the account yet"
+            sleep 3
+          done
+          [ "$code" = 202 ] || { echo "site-b: send as $MAILBOX: $code"; cat /tmp/answer; exit 1; }
+          echo "site-b: send as $MAILBOX: 202"
+        volumeMounts:
+        - name: site-b
+          mountPath: /creds
+          readOnly: true
+      volumes:
+      - name: site-a
+        secret:
+          secretName: site-a
+      - name: site-b
+        secret:
+          secretName: site-b

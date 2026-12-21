@@ -71,16 +71,52 @@ config:
 Admission refuses a Buckety whose resolved name the rules refuse,
 naming the rule.
 
-**Two Bucketies, one address.** Names are not unique across
-namespaces, so two Bucketies can resolve to the same local part. On
-a backend shared by tenants, `allowedNamePrefixes: [${namespace}-]`
-with `spec.name: ${namespace}-${name}` keeps their senders apart. The
-`mailbridge` driver also refuses, at a Buckety's first reconcile, a
-sender that an account of the bridge already lists (another
-Buckety's access, or a platform's static account): the Buckety is
-`Ready=False` with reason `BackendResourceExists` (*Adoption* in the
-SPEC; `adoption: Adopt` takes it over deliberately). The `sendgrid`
-driver cannot tell, see below.
+**One sender per site, or one shared address.** The default is the
+first: the local part is the Buckety's own resolved name, so the
+cluster owner chooses with the naming rules alone.
+
+- *A sender per site* (the default to aim for): give the mail
+  backend `allowedNamePrefixes: [${namespace}-]`, and have sites
+  write `spec.name: ${namespace}-${name}` (or a fixed
+  `${namespace}-noreply`). Every site then gets an address of its
+  own, `shop-noreply@example.com`, revoked and audited on its own,
+  and no site can take another's: a name outside the prefix is
+  refused at admission, and `adoption: Adopt` cannot cross it. (A
+  prefix is a prefix: namespaces `shop` and `shop-eu` can both write
+  `shop-eu-noreply`. Name namespaces so that none is another's
+  prefix followed by `-`, or use a separator no namespace name
+  holds: `allowedNamePrefixes: [${namespace}.]` and
+  `${namespace}.noreply`.) A
+  site that needs a domain of its own gets a backend of its own
+  (`domain: shop.example.com`), named for the site, which only that
+  namespace may use through the backend's other name rules.
+- *One shared address* (`noreply@example.com` for every site): every
+  site writes the same `spec.name: noreply` on a backend without a
+  prefix rule. It works, and nothing is coupled at run time (see
+  below), but the address is shared: a recipient, a bounce or a
+  spam report cannot tell the sites apart, and a `localPart` enum
+  is the only thing that keeps a site from choosing another
+  site's address. Prefer it only where the sites are one product.
+
+**Several Bucketies on one address.** Names are not unique across
+namespaces, so two Bucketies can resolve to the same local part. The
+`mailbridge` driver reports a sender that an account of the bridge
+already lists (another Buckety's access, or a platform's static
+account) as existing and not empty, so at a Buckety's first
+reconcile the default `adoption: AdoptEmpty` refuses it: `Ready=False`
+with reason `BackendResourceExists` (*Adoption* in the SPEC), and
+`adoption: Adopt` joins the address deliberately. Two Bucketies that
+reconcile for the first time before either has an access can both
+be `Created`; nothing below depends on which one is.
+
+Sharing couples nothing at run time. The sender has no state of its
+own at the bridge: it exists only as the `senders` of each access's
+account, and `DeleteBuckety` is a no-op. Deleting a Buckety, or one
+of its accesses, removes those accesses' accounts
+(`<namespace>/<access>`) and nothing else, so every other Buckety on
+the address keeps sending. `examples/mailbridge/shared-sender` shows it. The `sendgrid`
+driver cannot tell that a sender is in use, see below; its accesses
+hold no state either.
 
 ## Parameters and access
 
@@ -160,7 +196,12 @@ from a Secret, and reloads it when it changes (mailbridge's SPEC,
   true, `status.principal` is the account id.
 - **Revoke** (the access is deleted, its Buckety's name is no longer
   allowed, or a shared Buckety withdraws it) removes the entry; the
-  bridge refuses the key from its next reload on. An access that
+  bridge refuses the key from its next reload on. Revocation is not
+  instant: the kubelet updates a mounted Secret within its sync
+  period (about a minute by default), and the bridge reloads within
+  its `reloadInterval` after that. The e2e saw a revoked key accepted
+  for about a minute; a key that must stop at once needs the bridge's
+  pods restarted, as new pods mount the Secret as it is. An access that
   resumes gets the same key back from its Secret, so deleting the
   access's Secret is how to rotate its key.
 - Entries the driver did not write, a platform's static accounts,
@@ -268,8 +309,13 @@ holding random test values. Nothing calls SendGrid.
 | `mailbridge/happy-path` | The Secret's keys and values; the account's hash and sender in the accounts Secret; a Job sends through mailbridge with the key (202), is refused another from address (403), and the message reaches the SMTP upstream; deleting the access removes the account and the key is refused (401). |
 | `sendgrid/happy-path` | `defaultAccess`; the Secret's keys, the region's endpoint and the active slot's key; the slot annotation and principal; `Reader` refused at admission. |
 | `sendgrid/key-rotation` | Switching `active` and restarting rewrites every access Secret with the other slot's key and annotation, with `PrincipalReplaced` Events; switching back does the same. |
+| `mailbridge/shared-sender` | Two Bucketies on one address: the second is refused (`BackendResourceExists`) until `adoption: Adopt`, then gets an account and a key of its own; deleting the first (provenance `Created`, `retentionPolicy: Delete`) removes only its account, its key is refused, and the second still sends. |
+| `<driver>/backend-stickiness` | The shared body in `test/e2e/lib.sh`. For `mailbridge` the implicit access holds an account, so its revoke blocks the deletion while the backend is missing, and the account goes once the backend is back. |
+| `<driver>/driver-version` | The shared body: a patch image auto-applies, a major image pauses with `DriverVersionIncompatible`. |
+| `<driver>/misconfigured-startup` | The shared body, with each driver's broken configs and the message each must log. |
 
-The SPEC's other scenarios are not yet written for the mail
+The SPEC's other scenarios (parameter mutation, secret conflict,
+scaled to zero, and the rest) are not yet written for the mail
 drivers (*Decisions*, 8).
 
 ## Decisions
@@ -317,13 +363,33 @@ written above. Each says how to change it.
    mints (`GrantResult.SecretAnnotations`). *To change:* the
    annotation name is `sendgrid.AnnotationKeySlot`.
 8. **E2E: the contract's scenarios first.** `mailbridge/happy-path`
-   (grant, send, sender refusal, revoke) and the sendgrid happy path
-   and rotation run; the SPEC's other scenarios for these drivers are
-   follow-ups. *To change:* add `examples/<driver>/<scenario>/`; the
-   shared bodies in `test/e2e/lib.sh` (driver version, backend
-   stickiness) apply as they are.
+   (grant, send, sender refusal, revoke), `mailbridge/shared-sender`,
+   the sendgrid happy path and rotation, and the shared bodies
+   (backend stickiness, driver version, misconfigured startup) run;
+   the SPEC's other scenarios for these drivers are follow-ups.
+   *To change:* add `examples/<driver>/<scenario>/`.
 9. **Secret references are a name or `{namespace, name, key}`**, the
    name meaning the controller's namespace, so that the SPEC's
    `{secretRef: sendgrid-key-a}` reads as written and a bridge's CA
    can stay in the bridge's namespace. *To change:*
    `mail.SecretRef`.
+10. **A sender per site is the default to aim for; one shared
+   address is allowed, and joined with `adoption: Adopt`.** Nothing
+   in the drivers picks one: the local part is the resolved name, so
+   `allowedNamePrefixes: [${namespace}-]` and `spec.name:
+   ${namespace}-noreply` give each site its own address that no other
+   site can take, and a site-specific domain is a backend of its own.
+   A shared address couples no lifecycle (deleting one Buckety
+   removes only its accesses' accounts), but recipients cannot tell
+   the sites apart. Requiring `Adopt` to join makes sharing a
+   decision written in each later Buckety. *To change:* to share
+   without `Adopt`, `mailbridge`'s `InspectBuckety` would report
+   `Empty: true` for a sender held only by other Bucketies' accounts
+   (ids of the form `<namespace>/<access>`); to forbid sharing, a
+   backend option would refuse a sender another account lists, in
+   `GrantAccess`.
+11. **An access whose backend now runs another driver blocks its
+   deletion** while its principal is revocable, as when the backend
+   is missing; the other driver is never asked to revoke. *To
+   change:* the deletion path in
+   `pkg/controller/bucketyaccess/reconciler.go`.

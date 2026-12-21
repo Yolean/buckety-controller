@@ -1,0 +1,7 @@
+backends:
+- name: site-mail
+  driver: mailbridge
+  config:
+    domain: example.com
+    endpoint: ${MAILBRIDGE_E2E_UNSET_VAR}
+    accountsSecretRef: {namespace: mail, name: mailbridge-accounts}

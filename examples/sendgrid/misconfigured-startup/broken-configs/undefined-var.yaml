@@ -1,0 +1,10 @@
+backends:
+- name: site-mail
+  driver: sendgrid
+  config:
+    domain: example.com
+    region: eu
+    keys:
+      a:
+        secretRef: ${SENDGRID_E2E_UNSET_VAR}
+    active: a

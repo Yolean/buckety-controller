@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-mail.schema.json
+# One site's sender: noreply@<the backend's domain>.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: site-a
+spec:
+  backend: site-mail
+  name: noreply
+  retentionPolicy: Delete
+  defaultAccess:
+    role: Writer
+    credentialsSecretName: site-a

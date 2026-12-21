@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-mail.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: sticky-new
+spec:
+  backend: site-mail-renamed
+  # Deleted by the scenario while the renamed backend still exists.
+  retentionPolicy: Delete

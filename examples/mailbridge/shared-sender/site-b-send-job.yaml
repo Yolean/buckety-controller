@@ -1,0 +1,52 @@
+# site-b sends from the shared address after site-a is gone and the
+# bridge has reloaded without site-a's account: 202, and the message
+# reaches the SMTP upstream (Mailpit). The key is read from the
+# mounted file and never printed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: site-b-send
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: send
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        env:
+        - name: ENDPOINT
+          valueFrom: { secretKeyRef: { name: site-b, key: endpoint } }
+        - name: MAILBOX
+          valueFrom: { secretKeyRef: { name: site-b, key: mailbox } }
+        - name: NAMESPACE
+          valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+        command: [sh, -ec]
+        args:
+        - |
+          printf 'Authorization: Bearer %s\n' "$(cat /creds/apiKey)" >/tmp/auth
+          subject="shared-sender $NAMESPACE $HOSTNAME"
+          code="$(curl -sS -o /tmp/answer -w '%{http_code}' --cacert /creds/ca.crt \
+            -H @/tmp/auth -H 'Content-Type: application/json' \
+            --data "{\"personalizations\":[{\"to\":[{\"email\":\"to@example.net\"}]}],\"from\":{\"email\":\"$MAILBOX\"},\"subject\":\"$subject\",\"content\":[{\"type\":\"text/plain\",\"value\":\"site-b still sends\"}]}" \
+            "$ENDPOINT/v3/mail/send")"
+          [ "$code" = 202 ] || { echo "send as $MAILBOX: $code, want 202"; cat /tmp/answer; exit 1; }
+          echo "send as $MAILBOX: 202"
+          for i in $(seq 1 30); do
+            curl -fsS --get --data-urlencode "query=subject:\"$subject\"" \
+              http://mailpit.mail.svc.cluster.local:8025/api/v1/search -o /tmp/found
+            if grep -q '"messages_count":1,' /tmp/found && grep -q "\"Address\":\"$MAILBOX\"" /tmp/found; then
+              echo "delivered to the SMTP upstream from $MAILBOX"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "not delivered:"; cat /tmp/found; exit 1
+        volumeMounts:
+        - name: creds
+          mountPath: /creds
+          readOnly: true
+      volumes:
+      - name: creds
+        secret:
+          secretName: site-b
