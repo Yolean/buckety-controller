@@ -75,16 +75,16 @@ classes — they pick the named thing their cluster offers.
 | `s3` | S3 API (VersityGW, MinIO, AWS S3, R2, Hetzner, GCS interop) | `github.com/aws/aws-sdk-go-v2/service/s3` | VersityGW + MinIO |
 | `gcs` | Google Cloud Storage, provisioned via the native JSON API | `cloud.google.com/go/storage` | fake-gcs-server |
 | `mysql` | MariaDB and MySQL databases, one user per access | `github.com/go-sql-driver/mysql` | MariaDB |
-| `keycloak` | Design, not implemented: Keycloak realms from platform-provided JSON snippets ([`docs/keycloak.md`](./docs/keycloak.md)) | Keycloak Admin REST API | none yet |
+| `keycloak` | Keycloak 26 realms from platform-provided JSON snippets; an access reads a confidential client's secret ([`docs/keycloak.md`](./docs/keycloak.md)) | Keycloak Admin REST API (`net/http`) | Keycloak 26.8 in dev mode |
 
 Driver names are short, semantic, and stable; they MUST NOT
 change after v1alpha1 ships. New drivers — `minio-admin` for
 scoped MinIO IAM, `versitygw-iam` for scoped VersityGW IAM — are
 follow-ups, not v1alpha1. The `gcs` driver shipped as the first
 such follow-up and `mysql` as the second (same v1alpha1 CRDs,
-additive driver registration). `keycloak` is a design in
-[`docs/keycloak.md`](./docs/keycloak.md), not implemented; nothing
-in this file depends on it.
+additive driver registration), and `keycloak` as the third
+([`docs/keycloak.md`](./docs/keycloak.md)), which adds snippet
+templates and the SnippetDrift condition.
 
 The `gcs` / `s3` boundary: the s3 driver's client-library bet
 covers GCS on the DATA path (HMAC keys work with SigV4 against
@@ -644,7 +644,7 @@ Two categories of parameter keys:
    what it would fall back to is the backend's business. Admission
    allows the update with a warning naming the removed keys.
 
-A driver that renders JSON snippets (the `keycloak` design) adds
+A driver that renders JSON snippets (the `keycloak` driver) adds
 a third category: keys the backend config declares, each with a
 type and constraints, which only fill snippet placeholders. They
 are validated like driver-known keys, against the declaration;
@@ -773,7 +773,7 @@ Subfamily hierarchies (definitions shared by a subset of a
 family) are deferred until a third bucket driver forces the
 question; today the family is flat and small. `mysql` is not in
 a family; a PostgreSQL driver would make a database family. Nor is
-`keycloak` (design, not implemented): a second identity provider
+`keycloak`: a second identity provider
 driver would make a `realm` family, named for its resource-type
 key.
 
@@ -943,7 +943,7 @@ identity:
 - `s3` driver → key `bucket` carrying the resolved bucket name
   on the backend.
 - `mysql` driver → key `database` carrying the database name.
-- `keycloak` driver (design, not implemented) → key `realm`
+- `keycloak` driver → key `realm`
   carrying the realm name.
 - Future drivers follow the same pattern: `namespace`, etc.
 
