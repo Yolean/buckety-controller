@@ -162,12 +162,10 @@ backends:
   parameters:
     realm: base.json
   config:
-    url: https://keycloak.keycloak.svc.cluster.local:8443
+    url: http://keycloak.keycloak.svc.cluster.local:8080
     clientId: ${KEYCLOAK_BUCKETY_CLIENT_ID}
     clientSecret: ${KEYCLOAK_BUCKETY_CLIENT_SECRET}
-    caSecret:
-      namespace: keycloak
-      name: keycloak-tls
+    issuerBaseUrl: https://login.example.com
     snippets:
       configMap: realm-snippets
       parameters:
@@ -179,12 +177,22 @@ backends:
 
 | Key | Meaning |
 | --- | --- |
-| `url` | Required. Base URL of Keycloak, the admin API's and the token endpoint's. |
+| `url` | Required. Base URL of Keycloak, the admin API's and the token endpoint's, as the controller reaches it: in-cluster plain HTTP, or HTTPS (see *Transport*). |
 | `clientId`, `clientSecret` | Required. The controller's client in the master realm (see *The controller's Keycloak credentials*). `${VAR}` is substituted from the controller's environment, as for the mysql driver's `adminPassword`. |
-| `caSecret.namespace`, `caSecret.name`, `caSecret.key` | A Secret holding the PEM CA of Keycloak's certificate (`key` defaults to `ca.crt`), read and cached as the kadm driver reads its `caSecret`. The controller verifies its connection against it and copies its certificates into access Secrets as `ca.crt`. Without it, TLS uses the system roots and Secrets carry no `ca.crt`. |
+| `caSecret.namespace`, `caSecret.name`, `caSecret.key` | Optional, for an `https` `url` with a private CA. A Secret holding the PEM CA of Keycloak's certificate (`key` defaults to `ca.crt`), read and cached as the kadm driver reads its `caSecret`. The controller verifies its connection against it and copies its certificates into access Secrets as `ca.crt`. Without it, an `https` `url` is verified against the system roots and Secrets carry no `ca.crt`; with an `http` `url`, leave it unset. |
 | `issuerBaseUrl` | The public base URL of Keycloak. Set, access Secrets carry the issuer `<issuerBaseUrl>/realms/<realm>`; absent, the discovery document's issuer as the controller reads it (see *Decisions*). |
 | `snippets.configMap` | Required. Name of the snippets ConfigMap in the controller's namespace, which is `POD_NAMESPACE` or the mounted service account's. |
 | `snippets.parameters` | The declared Buckety parameters snippets may use, see *Snippet templates*. |
+
+**Transport.** The controller talks to Keycloak in-cluster, and
+the design does not need TLS for it: a cluster whose CNI encrypts
+pod-to-pod traffic (WireGuard, as Cilium offers it) sets an `http`
+`url` to Keycloak's Service and leaves `caSecret` unset, which is
+what `examples/keycloak/` and the e2e do. Clients outside the
+cluster reach Keycloak by its public host, which `issuerBaseUrl`
+names. An `https` `url`, with `caSecret` for a private CA, works the
+same way for a cluster that does not encrypt pod traffic, but is not
+tested (see *Decisions*, 9).
 
 ## The snippets ConfigMap
 
@@ -331,8 +339,10 @@ This makes a half-finished create repair itself. Provenance is
 stamped before the first `EnsureBuckety` (see *Adoption* in the
 SPEC), so when the realm was created and a feature import failed,
 the retry finds the realm, sees the feature's resources missing,
-and imports them. Likewise a client deleted by a realm admin
-returns on the next pass, with a new secret; a feature resource is
+and imports them. Likewise a feature's client deleted by a realm
+admin returns on the next pass, with a new secret (a client that
+only a realm snippet defines does not: realm snippets apply at
+creation, and its accesses turn `Ready=False`); a feature resource is
 retired by removing its key from `features` first. Removing a key
 removes nothing from the realm, as for `config.*` keys (*Parameters*
 in the SPEC): admission allows it with a warning.
@@ -532,6 +542,31 @@ Which subset of the `<realm>-realm` roles the driver needs was not
 narrowed down: the platform grants all of them, as Keycloak does
 for a realm's creator.
 
+## E2E coverage
+
+`examples/keycloak/` has every scenario of *End-to-end coverage* in
+the SPEC, run by `test/e2e/run.sh` against Keycloak 26.8.3 in dev
+mode (implementation `keycloak`, config
+`test/e2e/configs/keycloak.yaml`, backing service
+`test/e2e/backing-services/keycloak/`). `examples/keycloak/README.md`
+has the commands to run them. Where the SPEC's wording assumes
+something a realm does not have, the scenario asserts what the
+design does instead:
+
+| # | Scenario | For keycloak |
+| --- | --- | --- |
+| 1 | `happy-path` | An explicit `BucketyAccess` instead of `defaultAccess`, which carries no `clientId` (decision 5). A Job gets a token with the Secret. |
+| 2 | `multi-consumer` | Every access is `role: Reader` (decision 4); accesses to one client share its secret, other clients have their own; `Writer` is refused at admission, a public client and a client no snippet defines with `GrantFailed`. |
+| 3 | `parameter-mutation` | No parameter is immutable: realm snippets apply at creation and features only add (decision 2), so the scenario asserts the admission warnings, a feature imported into the existing realm, `SnippetDrift` for a changed declared parameter, `SnippetError` for a missing snippet, and the refusal of invalid values. |
+| 4 | `oob-drift` | Repaired: a regenerated or overwritten client secret, a deleted access Secret, a deleted feature client, a deleted realm. Reported, not reverted: a changed realm setting, as `SnippetDrift` with `Ready` unaffected (not `ParameterDrift`). |
+| 5 | `scaled-to-zero` | A Job gets a token while the controller is at zero replicas. |
+| 6 | `retention-policy` | `Retain` keeps the realm and its users; `Delete` deletes it. |
+| 7 | `backend-stickiness` | The shared body; deletion blocks on the Buckety itself, since accesses hold no principal of their own. |
+| 8 | `naming-templates` | A label value cannot make an illegal realm name (both allow the same characters), so the refused name has a `/` in the template's text; a name outside `allowedNamePrefixes` is refused too. |
+| 9 | `driver-version` | The shared body. |
+| 10 | `misconfigured-startup` | Typo, missing `snippets.configMap`, undefined `${VAR}`, a declared parameter named `realm`, a backend default its declaration refuses. A missing snippets ConfigMap is not a startup error (it may arrive later), but `SnippetError` on the Buckety. |
+| 11 | `adoption` | The platform grants the controller the roles of a realm it did not create first; a realm it cannot read counts as not empty. Adopting imports the missing features and reports `SnippetDrift`. |
+
 ## Secrets in and out
 
 This holds for every driver. buckety-controller's only secret
@@ -585,8 +620,8 @@ controller creates the `PushSecret` itself. It is not designed.
 
 ## Decisions
 
-Taken by the labs organisation on the questions this design left
-open, and implemented as written above. Each says how to change it.
+Taken on the questions this design left open, and implemented as
+written above. Each says how to change it.
 
 1. **Lists of strings: `stringList` now.** Comma-separated, each
    item checked against the declaration's string constraints,
@@ -640,10 +675,36 @@ open, and implemented as written above. Each says how to change it.
    in-memory fake of the admin API; the integration test runs
    against a real Keycloak; e2e runs the SPEC's scenarios against
    26.8.3 in dev mode (`examples/keycloak/`, implementation
-   `keycloak`). *To change:* the image pin in
+   `keycloak`, *E2E coverage* above). *To change:* the image pin in
    `test/e2e/backing-services/keycloak/`; a version older than 26.8
    needs no `kc-admin-api` scope, and the bootstrap Job skips it
    where the scope does not exist.
+
+9. **Transport: plain HTTP in-cluster; TLS is not built for.**
+   Decided 2026-12-21. The controller reaches Keycloak's Service
+   over HTTP, and encryption in transit between pods is the CNI's
+   (WireGuard, as Cilium offers it); a
+   cluster whose CNI encrypts pod traffic leaves `caSecret` unset
+   (*Transport*). `caSecret` and the `ca.crt` access key stay
+   optional, as implemented, for an `https` `url` with a private
+   CA; only their config decoding is unit-tested, the TLS
+   connection and the `ca.crt` copy are not tested. *To change:* e2e over
+   TLS needs a certificate for the backing service's Keycloak
+   (`test/e2e/backing-services/keycloak/`, `KC_HTTPS_*`), an
+   `https` `url` and `caSecret` in `test/e2e/configs/keycloak.yaml`,
+   and `happy-path` asserting `ca.crt`; the driver needs no change.
+10. **E2E: the SPEC's eleven scenarios, read for a realm, in CI.**
+    Where a scenario's wording assumes what a realm lacks
+    (`defaultAccess`, roles other than Reader, an immutable
+    parameter), it asserts what decisions 2, 4 and 5 make instead
+    (*E2E coverage*). CI's e2e job deploys Keycloak next to the
+    other backing services and has `keycloak` in its
+    `IMPLEMENTATIONS`. The overlay's credentials for the other
+    backing services are optional, so a cluster with Keycloak alone
+    runs `IMPLEMENTATIONS=keycloak`. *To change:* dropping
+    `keycloak` from `IMPLEMENTATIONS` in `.github/workflows/e2e.yaml`
+    (and its deploy step) takes it out of CI; the scenarios stay
+    runnable locally.
 
 **Changed from the design while implementing.** Object keys have
 `$$` unescaped like values (a key may hold a literal `${` written

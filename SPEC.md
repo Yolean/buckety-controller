@@ -1446,6 +1446,7 @@ Required CI matrix for v1alpha1:
 | `s3`   | versitygw, minio |
 | `gcs`  | fakegcs (fake-gcs-server; covers the JSON-API control plane — real-GCS-only behaviours like HMAC auth enforcement, the 90-day UBLA disable window and the serviceAccounts IAM surface (no iam.googleapis.com or bucket-IAM emulation; unit-tested against an httptest fake instead) are documented, not e2e-gated) |
 | `mysql` | mariadb (MariaDB 10.11; the driver's integration test covers MariaDB 10.11 and 11.4 and MySQL 8.0 and 8.4 in a separate CI job, `test/integration/mysql.sh`) |
+| `keycloak` | keycloak (Keycloak 26.8 in dev mode, plain HTTP in-cluster; see *E2E coverage* in [`docs/keycloak.md`](./docs/keycloak.md) for how each scenario reads for a realm) |
 
 Adding an implementation later (e.g. AWS S3 once the project has
 credentials and a budget) requires no example or harness changes,
