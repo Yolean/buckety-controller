@@ -13,6 +13,7 @@ configMapGenerator:
   - snippets/base.json
   - snippets/secure.json
   - snippets/20-oauth2-proxy.json
+  - snippets/30-spa.json
   - snippets/90-support-user.json
 generatorOptions:
   # The backend config names the ConfigMap; the controller reads it

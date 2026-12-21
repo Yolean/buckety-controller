@@ -1,0 +1,21 @@
+backends:
+- name: keycloak
+  driver: keycloak
+  allowedNamePrefixes:
+  - ${namespace}-
+  parameters:
+    realm: base.json
+    # Below the declared minimum: backend defaults are checked against
+    # their declarations at startup, not first at a tenant's apply.
+    passwordMinLength: "4"
+  config:
+    url: http://keycloak.keycloak.svc.cluster.local:8080
+    clientId: buckety
+    clientSecret: literal
+    snippets:
+      configMap: realm-snippets
+      parameters:
+        passwordMinLength:
+          type: integer
+          minimum: 8
+          maximum: 128

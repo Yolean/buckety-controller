@@ -1,0 +1,12 @@
+{
+  "clients": [
+    {
+      "clientId": "spa",
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "redirectUris": "${parameters['redirectUris']}",
+      "webOrigins": ["+"]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+# Collides with a pre-created realm that has a user; the default
+# adoption policy (AdoptEmpty) must refuse it. assert.sh then sets
+# spec.adoption: Adopt, the migration path for realms made by earlier
+# scripts.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: adopt-pre
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  parameters:
+    features: 20-oauth2-proxy.json
+  retentionPolicy: Delete
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# The feature's client, which adoption imports into the realm.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: adopt-pre-proxy
+spec:
+  bucketyRef:
+    name: adopt-pre
+  credentialsSecretName: adopt-pre-proxy
+  role: Reader
+  parameters:
+    clientId: oauth2-proxy

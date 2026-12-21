@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: shared
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  parameters:
+    # Confidential clients <realm>-openid (base.json) and
+    # oauth2-proxy, and the public client spa.
+    features: 20-oauth2-proxy.json,30-spa.json
+  retentionPolicy: Delete

@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: shape
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  parameters:
+    # realm (base.json) and passwordMinLength ("12") are backend
+    # defaults.
+    features: 20-oauth2-proxy.json
+  retentionPolicy: Delete

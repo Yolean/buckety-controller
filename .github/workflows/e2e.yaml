@@ -87,12 +87,15 @@ jobs:
         kubectl wait --for=condition=Ready node --all --timeout=120s
         kubectl get nodes
 
-    - name: Deploy backing services (Redpanda, VersityGW, MinIO, fake-gcs-server, MariaDB)
+    - name: Deploy backing services (Redpanda, VersityGW, MinIO, fake-gcs-server, MariaDB, Keycloak)
       run: |
         set -euxo pipefail
-        # Generates the MariaDB account password into Secrets; prints none.
+        # Generate the MariaDB account password and the Keycloak admin
+        # and controller client secrets into Secrets; print none.
         test/e2e/backing-services/mariadb-secret.sh
+        test/e2e/backing-services/keycloak-secret.sh
         kubectl apply -k test/e2e/backing-services
+        kubectl apply -k test/e2e/backing-services/keycloak
         # rollout status (not wait --for=Ready) tolerates the pods not
         # existing yet at the moment we ask.
         kubectl -n redpanda rollout status statefulset/redpanda --timeout=300s
@@ -100,6 +103,9 @@ jobs:
         kubectl -n blobs rollout status deploy/minio --timeout=180s
         kubectl -n blobs rollout status deploy/fake-gcs --timeout=180s
         kubectl -n mysql rollout status statefulset/mariadb --timeout=300s
+        kubectl -n keycloak rollout status deploy/keycloak --timeout=300s
+        # The controller's client in the master realm.
+        kubectl -n keycloak wait --for=condition=complete job/keycloak-bootstrap --timeout=300s
 
     - name: Set up contain
       uses: solsson/setup-contain@49cc4cce1498df8a59e88fff52c1a9b747f11f08 # v1
@@ -120,7 +126,7 @@ jobs:
 
     - name: Run e2e harness
       env:
-        IMPLEMENTATIONS: redpanda,versitygw,minio,fakegcs,mariadb
+        IMPLEMENTATIONS: redpanda,versitygw,minio,fakegcs,mariadb,keycloak
         OCI_DIR: target/oci
         # PUSH_AS reaches the k3d local registry via its host-published
         # port; CONTROLLER_IMAGE uses the same registry's in-cluster
@@ -143,6 +149,8 @@ jobs:
         kubectl -n blobs describe pod -l app=fake-gcs || true
         kubectl -n mysql describe pod -l app=mariadb || true
         kubectl -n mysql logs statefulset/mariadb --tail=100 || true
+        kubectl -n keycloak describe pod -l app=keycloak || true
+        kubectl -n keycloak logs deploy/keycloak --tail=100 || true
 
   # The mysql driver against real servers (MariaDB 10.11 and 11.4,
   # MySQL 8.0 and 8.4), one container each; the script is the same

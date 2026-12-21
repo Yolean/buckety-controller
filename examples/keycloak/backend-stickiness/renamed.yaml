@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: sticky-new
+spec:
+  backend: keycloak-renamed
+  name: ${namespace}-${name}
+  # Deleted by the scenario while the renamed backend still exists.
+  retentionPolicy: Delete

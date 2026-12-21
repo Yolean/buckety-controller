@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: drift
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  parameters:
+    features: 20-oauth2-proxy.json
+  retentionPolicy: Delete
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# The realm snippet's client.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: drift-openid
+spec:
+  bucketyRef:
+    name: drift
+  credentialsSecretName: drift-openid
+  role: Reader
+  parameters:
+    clientId: ${name}-openid
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# The feature snippet's client.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: drift-proxy
+spec:
+  bucketyRef:
+    name: drift
+  credentialsSecretName: drift-proxy
+  role: Reader
+  parameters:
+    clientId: oauth2-proxy

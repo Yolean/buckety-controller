@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+# Collides with a pre-created empty realm the controller holds no
+# roles on: it cannot look inside, so the realm counts as not empty
+# and is refused until the platform grants the roles.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: adopt-ungranted
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  retentionPolicy: Delete

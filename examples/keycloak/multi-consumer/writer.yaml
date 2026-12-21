@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# Refused at admission: an OpenID client's secret reads tokens and
+# cannot change the realm, so the client mode is role Reader only.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shared-writer
+spec:
+  bucketyRef:
+    name: shared
+  credentialsSecretName: shared-writer
+  role: Writer
+  parameters:
+    clientId: ${name}-openid
