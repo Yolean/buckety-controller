@@ -170,8 +170,8 @@ func (d *Driver) EnsureBuckety(ctx context.Context, req registry.EnsureRequest) 
 	return d.modify(ctx, true, func(*accountsFile) (bool, error) { return false, nil })
 }
 
-// DeleteBuckety has nothing to delete: a sender exists at the bridge
-// only as its accesses' entries, which revoke removes.
+// DeleteBuckety has nothing to delete: a sender exists at the bridge only as its accesses'
+// entries, which revoke removes; other Bucketies on the same address keep theirs.
 func (d *Driver) DeleteBuckety(ctx context.Context, req registry.DeleteRequest) error { return nil }
 
 // GrantAccess makes or keeps the access's account: the key in the
