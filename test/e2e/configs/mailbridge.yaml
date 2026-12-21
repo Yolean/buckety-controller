@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/pkg/config/schema/buckety-controller.schema.json
+# Controller config for e2e against mailbridge (backing-services/mail):
+# the bridge's certificate and the accounts Secret are made by
+# backing-services/mail-secret.sh. The domain is a reserved example
+# domain; Mailpit accepts mail for any.
+backends:
+
+- name: site-mail
+  driver: mailbridge
+  config:
+    domain: example.com
+    endpoint: https://mailbridge.mail.svc.cluster.local
+    caSecretRef: {namespace: mail, name: mail-ca}
+    accountsSecretRef: {namespace: mail, name: mailbridge-accounts}
+  defaults:
+    zone: e2e

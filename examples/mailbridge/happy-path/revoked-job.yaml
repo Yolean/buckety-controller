@@ -1,0 +1,47 @@
+# Applied by assert.sh after the access is deleted, not by the
+# kustomization: the revoked key, kept in a copy of the access's
+# Secret, must be refused (401) once the bridge has reloaded the
+# accounts file without its account. Every attempt before that may
+# still send, and each must be accepted (202) or refused (401).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: site-mail-revoked
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: send
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        env:
+        - name: ENDPOINT
+          valueFrom: { secretKeyRef: { name: site-mail-revoked, key: endpoint } }
+        - name: MAILBOX
+          valueFrom: { secretKeyRef: { name: site-mail-revoked, key: mailbox } }
+        command: [sh, -ec]
+        args:
+        - |
+          printf 'Authorization: Bearer %s\n' "$(cat /creds/apiKey)" >/tmp/auth
+          for i in $(seq 1 60); do
+            code="$(curl -sS -o /tmp/answer -w '%{http_code}' --cacert /creds/ca.crt \
+              -H @/tmp/auth -H 'Content-Type: application/json' \
+              --data "{\"personalizations\":[{\"to\":[{\"email\":\"to@example.net\"}]}],\"from\":{\"email\":\"$MAILBOX\"},\"subject\":\"after revoke\",\"content\":[{\"type\":\"text/plain\",\"value\":\"must not be sent\"}]}" \
+              "$ENDPOINT/v3/mail/send")"
+            case "$code" in
+            401) echo "attempt $i: 401, the revoked key is refused"; exit 0 ;;
+            202) echo "attempt $i: 202, the bridge has not reloaded the accounts yet" ;;
+            *) echo "attempt $i: $code"; cat /tmp/answer; exit 1 ;;
+            esac
+            sleep 3
+          done
+          echo "the revoked key still sends"; exit 1
+        volumeMounts:
+        - name: creds
+          mountPath: /creds
+          readOnly: true
+      volumes:
+      - name: creds
+        secret:
+          secretName: site-mail-revoked

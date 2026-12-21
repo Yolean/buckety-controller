@@ -1,0 +1,69 @@
+# A workload sending mail with the Secret: POST <endpoint>/v3/mail/send
+# with the key as bearer token, from the Secret's mailbox, verified
+# with the Secret's CA. It retries 401 while the bridge has not yet
+# reloaded the accounts file with the new account (the kubelet updates
+# a mounted Secret within about a minute). A from address the account
+# may not use must be refused (403). The message must then arrive at
+# the bridge's SMTP upstream, Mailpit, whose API the Job asks. The key
+# is read from the mounted file and never printed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: site-mail-send
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: send
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        env:
+        - name: ENDPOINT
+          valueFrom: { secretKeyRef: { name: site-mail, key: endpoint } }
+        - name: MAILBOX
+          valueFrom: { secretKeyRef: { name: site-mail, key: mailbox } }
+        - name: NAMESPACE
+          valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+        command: [sh, -ec]
+        args:
+        - |
+          printf 'Authorization: Bearer %s\n' "$(cat /creds/apiKey)" >/tmp/auth
+          send() {
+            curl -sS -o /tmp/answer -w '%{http_code}' --cacert /creds/ca.crt \
+              -H @/tmp/auth -H 'Content-Type: application/json' \
+              --data "{\"personalizations\":[{\"to\":[{\"email\":\"to@example.net\"}]}],\"from\":{\"email\":\"$1\"},\"subject\":\"$2\",\"content\":[{\"type\":\"text/plain\",\"value\":\"sent through mailbridge\"}]}" \
+              "$ENDPOINT/v3/mail/send"
+          }
+          # Unique per Pod, so that mail of an earlier run or attempt
+          # in the same namespace does not count.
+          subject="happy-path $NAMESPACE $HOSTNAME"
+          for i in $(seq 1 60); do
+            code="$(send "$MAILBOX" "$subject")"
+            [ "$code" = 401 ] || break
+            echo "attempt $i: 401, the bridge has not loaded the account yet"
+            sleep 3
+          done
+          [ "$code" = 202 ] || { echo "send as $MAILBOX: $code"; cat /tmp/answer; exit 1; }
+          echo "send as $MAILBOX: 202"
+          code="$(send "someone-else@example.com" "not allowed $NAMESPACE")"
+          [ "$code" = 403 ] || { echo "send as someone-else@example.com: $code, want 403"; cat /tmp/answer; exit 1; }
+          echo "send as someone-else@example.com: 403"
+          for i in $(seq 1 30); do
+            curl -fsS --get --data-urlencode "query=subject:\"$subject\"" \
+              http://mailpit.mail.svc.cluster.local:8025/api/v1/search -o /tmp/found
+            if grep -q '"messages_count":1,' /tmp/found && grep -q "\"Address\":\"$MAILBOX\"" /tmp/found; then
+              echo "delivered to the SMTP upstream from $MAILBOX"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "not delivered:"; cat /tmp/found; exit 1
+        volumeMounts:
+        - name: creds
+          mountPath: /creds
+          readOnly: true
+      volumes:
+      - name: creds
+        secret:
+          secretName: site-mail

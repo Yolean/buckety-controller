@@ -6,7 +6,7 @@
 #   E2E_NAMESPACE       The namespace the scenario was applied into.
 #   E2E_KUBECONFIG      kubeconfig path (falls back to $KUBECONFIG).
 #   E2E_CONTROLLER_NS   Namespace the buckety-controller runs in (default: buckety).
-#   E2E_IMPLEMENTATION  redpanda | versitygw | minio | fakegcs | mariadb | keycloak (informational; some assertions branch on it).
+#   E2E_IMPLEMENTATION  redpanda | versitygw | minio | fakegcs | mariadb | keycloak | mailbridge | sendgrid (informational; some assertions branch on it).
 #
 # Downstream consumers writing their own platform e2e against
 # buckety-controller: do NOT source this file from outside this
@@ -54,13 +54,14 @@ wait_ready() {
 }
 
 # secret_has_keys <secret-name> <key>...
-# Verifies the Secret exists and contains all listed keys (non-empty values).
+# Verifies the Secret exists and contains all listed keys (non-empty
+# values). Keys may contain dots (ca.crt).
 secret_has_keys() {
   local secret="$1"; shift
   log "checking Secret/$secret has keys: $*"
   local missing=()
   for k in "$@"; do
-    if ! kc get "secret/$secret" -o "jsonpath={.data.$k}" 2>/dev/null | grep -q .; then
+    if ! kc get "secret/$secret" -o "jsonpath={.data.${k//./\\.}}" 2>/dev/null | grep -q .; then
       missing+=("$k")
     fi
   done
@@ -73,9 +74,9 @@ secret_has_keys() {
 }
 
 # secret_value <secret-name> <key>
-# Echoes the base64-decoded value to stdout.
+# Echoes the base64-decoded value to stdout. Keys may contain dots.
 secret_value() {
-  kc get "secret/$1" -o "jsonpath={.data.$2}" | base64 -d
+  kc get "secret/$1" -o "jsonpath={.data.${2//./\\.}}" | base64 -d
 }
 
 # rpk_topic_list [kafka-namespace] [bootstrap-svc]
@@ -779,4 +780,28 @@ wait_event() {
   done
   kc get events --field-selector "involvedObject.name=$name" >&2 || true
   fail "no Event $reason on $kind/$name"
+}
+
+# ---- mail helpers (coupled camp: assume backing-services/mail, the
+# accounts Secret mail/mailbridge-accounts, and the sendgrid key slots
+# in the controller namespace, as mail-secret.sh makes them) ----
+
+# mailbridge_account <id>
+# Echoes the accounts file's entry with the id as compact JSON, empty
+# when there is none. The entry holds a key's hash, never a key.
+mailbridge_account() {
+  kcg -n "${E2E_MAIL_NAMESPACE:-mail}" get secret mailbridge-accounts -o jsonpath='{.data.accounts\.json}' \
+    | base64 -d | jq -c --arg id "$1" '.accounts[] | select(.id == $id)'
+}
+
+# secret_sha256 <secret-name> <key> [namespace]
+# Echoes the hex SHA-256 of a Secret value, so that two credentials
+# can be compared without printing either.
+secret_sha256() {
+  kcg -n "${3:-$E2E_NAMESPACE}" get "secret/$1" -o "jsonpath={.data.${2//./\\.}}" | base64 -d | sha256sum | cut -d' ' -f1
+}
+
+# secret_annotation <secret-name> <annotation>
+secret_annotation() {
+  kc get "secret/$1" -o json | jq -r --arg a "$2" '.metadata.annotations[$a] // ""'
 }
