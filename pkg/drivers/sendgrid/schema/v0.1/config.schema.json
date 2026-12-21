@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "sendgrid driver backend config",
+  "description": "Schema for the config: block under a backend entry whose driver is sendgrid. A Buckety is a sender, <resolved name>@<domain>; every BucketyAccess gets the active key slot's key and the region's API host, and calls SendGrid directly. Rotation: a new key into the unused slot, active switched to it, a controller restart. See docs/mail.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["domain", "region", "keys", "active"],
+  "definitions": {
+    "secretRef": {
+      "description": "A Secret: its name in the controller's namespace, or {namespace, name, key}.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "namespace": {"type": "string", "minLength": 1, "description": "Default: the controller's namespace."},
+            "name": {"type": "string", "minLength": 1},
+            "key": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "slot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secretRef"],
+      "properties": {
+        "secretRef": {
+          "allOf": [{"$ref": "#/definitions/secretRef"}],
+          "description": "The Secret holding the slot's SendGrid key (key default apiKey), read through the Kubernetes API and cached for a minute."
+        }
+      }
+    }
+  },
+  "properties": {
+    "domain": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$",
+      "description": "The domain every sender of the backend is at: one authenticated at SendGrid (domain authentication). The cluster owner's; sites never name it."
+    },
+    "localPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Constraints on the local parts the backend's Bucketies may resolve to, with the string constraints of the keycloak driver's declared parameters.",
+      "properties": {
+        "enum": {"type": "array", "items": {"type": "string"}},
+        "pattern": {"type": "string", "description": "RE2 expression, unanchored as in JSON Schema."},
+        "minLength": {"type": "integer", "minimum": 0},
+        "maxLength": {"type": "integer", "minimum": 0}
+      }
+    },
+    "region": {
+      "enum": ["default", "eu"],
+      "description": "SendGrid's region: default is https://api.sendgrid.com, eu is https://api.eu.sendgrid.com. Access Secrets carry it as endpoint."
+    },
+    "keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "a": {"$ref": "#/definitions/slot"},
+        "b": {"$ref": "#/definitions/slot"}
+      },
+      "description": "The two key slots. Two keep a cluster within SendGrid's limit of 100 keys per account while allowing rotation."
+    },
+    "active": {
+      "enum": ["a", "b"],
+      "description": "The slot whose key every access Secret gets. Changing it takes a controller restart; the access Secrets are rewritten within one periodic re-check after it."
+    }
+  }
+}

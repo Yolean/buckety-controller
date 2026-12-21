@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -26,10 +27,12 @@ import (
 
 	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,8 +55,10 @@ import (
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/gcs"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/kadm"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/keycloak"
+	_ "github.com/Yolean/buckety-controller/pkg/drivers/mailbridge"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/mysql"
 	_ "github.com/Yolean/buckety-controller/pkg/drivers/s3"
+	_ "github.com/Yolean/buckety-controller/pkg/drivers/sendgrid"
 )
 
 // version is stamped at build time via
@@ -130,13 +135,18 @@ func main() {
 	// Drivers that read Secrets the controller does not own (the kadm
 	// broker CA) read them uncached: the Secret cache holds only
 	// minted Secrets.
-	secrets := secretReader(mgr.GetAPIReader())
+	secrets := secretReader(mgr.GetAPIReader(), ownNamespace())
+	// Secrets a driver writes for its backend to read (the
+	// mailbridge accounts Secret) are read uncached too, and written
+	// with optimistic concurrency.
+	secretUpdates := secretUpdater(mgr.GetAPIReader(), mgr.GetClient(), ownNamespace())
 	// ConfigMaps a driver reads (keycloak snippets) are in the
 	// controller's own namespace, read uncached by name: RBAC grants
 	// get on the named objects only.
 	configMaps := configMapReader(mgr.GetAPIReader(), ownNamespace())
 	for _, b := range loaded.Backends {
 		registry.UseSecretReader(b.Driver, secrets)
+		registry.UseSecretUpdater(b.Driver, secretUpdates)
 		registry.UseConfigMapReader(b.Driver, configMaps)
 	}
 
@@ -262,9 +272,16 @@ func managerOptions(scheme *runtime.Scheme, metricsAddr, healthAddr string, lead
 	}
 }
 
-// secretReader reads a Secret's data through r.
-func secretReader(r client.Reader) registry.SecretReader {
+// secretReader reads a Secret's data through r. An empty namespace
+// is own, the controller's namespace.
+func secretReader(r client.Reader, own string) registry.SecretReader {
 	return func(ctx context.Context, namespace, name string) (map[string][]byte, error) {
+		if namespace == "" {
+			if own == "" {
+				return nil, errOwnNamespace
+			}
+			namespace = own
+		}
 		var s corev1.Secret
 		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &s); err != nil {
 			return nil, err
@@ -273,11 +290,56 @@ func secretReader(r client.Reader) registry.SecretReader {
 	}
 }
 
+// errOwnNamespace is the error of a read in the controller's
+// namespace when it is unknown.
+var errOwnNamespace = errors.New("the controller's namespace is unknown: set POD_NAMESPACE, or run with a service account token mounted")
+
+// secretUpdater reads a Secret through r and writes it through w,
+// retrying a write that conflicts with another writer. A missing
+// Secret is created, labelled as the controller's, when mutate
+// changes its (empty) data. An empty namespace is own, the
+// controller's namespace.
+func secretUpdater(r client.Reader, w client.Writer, own string) registry.SecretUpdater {
+	return func(ctx context.Context, namespace, name string, mutate func(map[string][]byte) (bool, error)) error {
+		if namespace == "" {
+			if own == "" {
+				return errOwnNamespace
+			}
+			namespace = own
+		}
+		// A create that loses to another writer is AlreadyExists,
+		// which is retried like a conflict: the next round reads it.
+		return retry.OnError(retry.DefaultRetry, func(err error) bool {
+			return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+		}, func() error {
+			var s corev1.Secret
+			err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &s)
+			missing := apierrors.IsNotFound(err)
+			if err != nil && !missing {
+				return err
+			}
+			if s.Data == nil {
+				s.Data = map[string][]byte{}
+			}
+			changed, err := mutate(s.Data)
+			if err != nil || !changed {
+				return err
+			}
+			if missing {
+				s.Namespace, s.Name, s.Type = namespace, name, corev1.SecretTypeOpaque
+				s.Labels = map[string]string{"app.kubernetes.io/managed-by": "buckety-controller"}
+				return w.Create(ctx, &s)
+			}
+			return w.Update(ctx, &s)
+		})
+	}
+}
+
 // configMapReader reads a ConfigMap's data in namespace through r.
 func configMapReader(r client.Reader, namespace string) registry.ConfigMapReader {
 	return func(ctx context.Context, name string) (map[string]string, error) {
 		if namespace == "" {
-			return nil, fmt.Errorf("the controller's namespace is unknown: set POD_NAMESPACE, or run with a service account token mounted")
+			return nil, errOwnNamespace
 		}
 		var cm corev1.ConfigMap
 		if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &cm); err != nil {

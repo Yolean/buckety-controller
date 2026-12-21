@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "mailbridge driver backend config",
+  "description": "Schema for the config: block under a backend entry whose driver is mailbridge. A Buckety is a sender, <resolved name>@<domain>; a BucketyAccess is an account at a mailbridge with a key of its own that may send only as that sender. The driver writes the bridge's accounts file into the accounts Secret. See docs/mail.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["domain", "endpoint", "accountsSecretRef"],
+  "definitions": {
+    "secretRef": {
+      "description": "A Secret: its name in the controller's namespace, or {namespace, name, key}.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "namespace": {"type": "string", "minLength": 1, "description": "Default: the controller's namespace."},
+            "name": {"type": "string", "minLength": 1},
+            "key": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "localPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Constraints on the local parts the backend's Bucketies may resolve to, with the string constraints of the keycloak driver's declared parameters. Admission refuses a Buckety whose resolved name they refuse.",
+      "properties": {
+        "enum": {"type": "array", "items": {"type": "string"}, "description": "Accepted local parts."},
+        "pattern": {"type": "string", "description": "RE2 expression, unanchored as in JSON Schema."},
+        "minLength": {"type": "integer", "minimum": 0},
+        "maxLength": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "properties": {
+    "domain": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$",
+      "description": "The domain every sender of the backend is at, one the bridge's upstream is authenticated for. The cluster owner's; sites never name it."
+    },
+    "localPart": {"$ref": "#/definitions/localPart"},
+    "endpoint": {
+      "type": "string",
+      "pattern": "^https://",
+      "description": "The bridge's HTTPS base URL as workloads reach it, e.g. https://mailbridge.mail.svc.cluster.local. Access Secrets carry it as endpoint; clients append /v3/mail/send."
+    },
+    "caSecretRef": {
+      "allOf": [{"$ref": "#/definitions/secretRef"}],
+      "description": "The PEM CA of the bridge's certificate, for a private CA (key default ca.crt), read through the Kubernetes API and cached for a minute. Copied into access Secrets as ca.crt. Absent: no ca.crt."
+    },
+    "accountsSecretRef": {
+      "allOf": [{"$ref": "#/definitions/secretRef"}],
+      "description": "The Secret the bridge mounts its accounts file from (key default accounts.json). The driver creates it when it is missing and owns the key's content: do not also apply it from git."
+    }
+  }
+}

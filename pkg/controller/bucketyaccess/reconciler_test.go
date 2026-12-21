@@ -2,6 +2,7 @@ package bucketyaccess
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,7 +50,7 @@ func TestWriteSecret(t *testing.T) {
 	// (a) create: label + controller owner-ref stamped.
 	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 	r := &Reconciler{Client: cl, Scheme: scheme}
-	if err := r.writeSecret(ctx, access, nil, true, data); err != nil {
+	if err := r.writeSecret(ctx, access, nil, true, data, nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	var got corev1.Secret
@@ -70,7 +71,7 @@ func TestWriteSecret(t *testing.T) {
 	preLabel.Data = map[string][]byte{"bucket": []byte("stale")}
 	cl = fake.NewClientBuilder().WithScheme(scheme).WithObjects(preLabel).Build()
 	r = &Reconciler{Client: cl, Scheme: scheme}
-	if err := r.writeSecret(ctx, access, preLabel, false, data); err != nil {
+	if err := r.writeSecret(ctx, access, preLabel, false, data, nil); err != nil {
 		t.Fatalf("migration update: %v", err)
 	}
 	if err := cl.Get(ctx, key, &got); err != nil {
@@ -85,7 +86,7 @@ func TestWriteSecret(t *testing.T) {
 
 	// (c) steady state: identical desired state writes nothing.
 	before := got.ResourceVersion
-	if err := r.writeSecret(ctx, access, &got, false, data); err != nil {
+	if err := r.writeSecret(ctx, access, &got, false, data, nil); err != nil {
 		t.Fatalf("no-op update: %v", err)
 	}
 	var after corev1.Secret
@@ -94,6 +95,38 @@ func TestWriteSecret(t *testing.T) {
 	}
 	if after.ResourceVersion != before {
 		t.Errorf("no-op reconcile bumped resourceVersion %s -> %s", before, after.ResourceVersion)
+	}
+
+	// (d) driver annotations: set under the prefix, replaced when
+	// the driver returns another value, removed when it returns
+	// none; other annotations are kept.
+	after.Annotations = map[string]string{"example.com/note": "kept"}
+	if err := cl.Update(ctx, &after); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		ann  map[string]string
+		want map[string]string
+	}{
+		{map[string]string{"buckety.yolean.se/key-slot": "a"}, map[string]string{"example.com/note": "kept", "buckety.yolean.se/key-slot": "a"}},
+		{map[string]string{"buckety.yolean.se/key-slot": "b"}, map[string]string{"example.com/note": "kept", "buckety.yolean.se/key-slot": "b"}},
+		{nil, map[string]string{"example.com/note": "kept"}},
+	} {
+		if err := cl.Get(ctx, key, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.writeSecret(ctx, access, &got, false, data, step.ann); err != nil {
+			t.Fatalf("annotations %v: %v", step.ann, err)
+		}
+		if err := cl.Get(ctx, key, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Annotations, step.want) {
+			t.Errorf("annotations %v: got %v, want %v", step.ann, got.Annotations, step.want)
+		}
+	}
+	if err := r.writeSecret(ctx, access, &got, false, data, map[string]string{"example.com/x": "y"}); err == nil {
+		t.Error("an annotation outside buckety.yolean.se/ was accepted")
 	}
 }
 

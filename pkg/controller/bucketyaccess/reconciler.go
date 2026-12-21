@@ -7,6 +7,7 @@ package bucketyaccess
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -480,7 +481,7 @@ func (r *Reconciler) grant(ctx context.Context, req ctrl.Request, access, baseAc
 	// and dead-end in AlreadyExists on the Create attempt. The
 	// update path stamps LabelOwnedSecret, which is what migrates
 	// pre-label Secrets into the scoped cache.
-	err = r.writeSecret(ctx, access, &existing, apierrors.IsNotFound(getErr), res.SecretData)
+	err = r.writeSecret(ctx, access, &existing, apierrors.IsNotFound(getErr), res.SecretData, res.SecretAnnotations)
 	if err != nil {
 		// A credential minted in this pass and not written anywhere
 		// is held by nobody and recorded nowhere: status.principal
@@ -619,11 +620,12 @@ func (r *Reconciler) deleteOwnedSecret(ctx context.Context, access *bucketyv1.Bu
 }
 
 // writeSecret creates or updates the access's credentials Secret
-// with owner-ref, LabelOwnedSecret and the driver's data. existing
-// is the live-read state (ignored when notFound); a no-op update
-// is skipped so steady-state requeues do not bump
-// resourceVersion.
-func (r *Reconciler) writeSecret(ctx context.Context, access *bucketyv1.BucketyAccess, existing *corev1.Secret, notFound bool, data map[string][]byte) error {
+// with owner-ref, LabelOwnedSecret, the driver's data and the
+// driver's annotations: those under registry.AnnotationPrefix are
+// exactly annotations, others on the Secret are kept. existing is
+// the live-read state (ignored when notFound); a no-op update is
+// skipped so steady-state requeues do not bump resourceVersion.
+func (r *Reconciler) writeSecret(ctx context.Context, access *bucketyv1.BucketyAccess, existing *corev1.Secret, notFound bool, data map[string][]byte, annotations map[string]string) error {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      access.Spec.CredentialsSecretName,
@@ -640,6 +642,23 @@ func (r *Reconciler) writeSecret(ctx context.Context, access *bucketyv1.BucketyA
 		secret.Labels = map[string]string{}
 	}
 	secret.Labels[bucketyv1.LabelOwnedSecret] = "true"
+	for k := range secret.Annotations {
+		if _, keep := annotations[k]; strings.HasPrefix(k, registry.AnnotationPrefix) && !keep {
+			delete(secret.Annotations, k)
+		}
+	}
+	for k, v := range annotations {
+		if !strings.HasPrefix(k, registry.AnnotationPrefix) {
+			return fmt.Errorf("driver annotation %q is not under %s", k, registry.AnnotationPrefix)
+		}
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
+		}
+		secret.Annotations[k] = v
+	}
+	if len(secret.Annotations) == 0 {
+		secret.Annotations = nil
+	}
 	secret.Type = corev1.SecretTypeOpaque
 	secret.Data = data
 	if notFound {
