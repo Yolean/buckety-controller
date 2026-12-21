@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -499,6 +500,69 @@ func TestDeletionBlocksWithoutBackend(t *testing.T) {
 		}
 		if err := cl.Get(ctx, types.NamespacedName{Namespace: "t1", Name: "reader"}, &got); !apierrors.IsNotFound(err) {
 			t.Errorf("access with principal %q not released: %v", principal, err)
+		}
+	}
+}
+
+// A backend name that now runs another driver is no backend for a
+// revocable principal: that driver's revoke would succeed without
+// touching the credential (a mailbridge account would keep sending
+// after a backend swap to sendgrid). Deletion blocks, and the other
+// driver is never asked to revoke. A static principal is released.
+func TestDeletionBlocksWhenTheBackendsDriverChanged(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := bucketyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, revocable := range []bool{true, false} {
+		bky := &bucketyv1.Buckety{
+			ObjectMeta: metav1.ObjectMeta{Name: "site-mail", Namespace: "t1"},
+			Spec:       bucketyv1.BucketySpec{Backend: "site-mail"},
+			Status:     bucketyv1.BucketyStatus{Backend: "site-mail", Driver: "mailbridge"},
+		}
+		access := &bucketyv1.BucketyAccess{
+			ObjectMeta: metav1.ObjectMeta{Name: "site-mail", Namespace: "t1", Finalizers: []string{bucketyv1.FinalizerCleanup}},
+			Spec: bucketyv1.BucketyAccessSpec{
+				BucketyRef:            bucketyv1.BucketyRef{Name: "site-mail"},
+				CredentialsSecretName: "site-mail",
+			},
+			Status: bucketyv1.BucketyAccessStatus{Principal: "t1/site-mail", PrincipalRevocable: revocable},
+		}
+		cl := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(bky, access).
+			WithStatusSubresource(&bucketyv1.Buckety{}, &bucketyv1.BucketyAccess{}).
+			Build()
+		other := &grantRecorder{} // Name() "rec", not "mailbridge"
+		r := &Reconciler{Client: cl, Scheme: scheme, Config: &config.Loaded{Backends: map[string]config.Backend{
+			"site-mail": {Name: "site-mail", Driver: other},
+		}}}
+		if err := cl.Delete(ctx, access); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Reconcile(ctx, reconcilerRequest("t1", "site-mail")); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if len(other.revoked) != 0 {
+			t.Errorf("revocable=%v: the backend's new driver was asked to revoke %v", revocable, other.revoked)
+		}
+		var got bucketyv1.BucketyAccess
+		err := cl.Get(ctx, types.NamespacedName{Namespace: "t1", Name: "site-mail"}, &got)
+		if !revocable {
+			if !apierrors.IsNotFound(err) {
+				t.Errorf("a static principal was not released: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("access should still exist (blocked): %v", err)
+		}
+		c := meta.FindStatusCondition(got.Status.Conditions, "Ready")
+		if c == nil || c.Reason != "BackendUnavailable" || !strings.Contains(c.Message, `now runs driver "rec", not "mailbridge"`) {
+			t.Errorf("no blocking condition naming the driver change: %+v", got.Status.Conditions)
 		}
 	}
 }
