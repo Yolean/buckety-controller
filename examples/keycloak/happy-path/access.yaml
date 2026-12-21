@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shop-openid
+spec:
+  bucketyRef:
+    name: shop
+  credentialsSecretName: shop-openid
+  # The client mode hands out an OpenID client's secret: Reader.
+  role: Reader
+  parameters:
+    # Resolved like the snippet's own "clientId": "${name}-openid".
+    clientId: ${name}-openid

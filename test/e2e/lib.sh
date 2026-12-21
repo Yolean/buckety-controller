@@ -6,7 +6,7 @@
 #   E2E_NAMESPACE       The namespace the scenario was applied into.
 #   E2E_KUBECONFIG      kubeconfig path (falls back to $KUBECONFIG).
 #   E2E_CONTROLLER_NS   Namespace the buckety-controller runs in (default: buckety).
-#   E2E_IMPLEMENTATION  redpanda | versitygw | minio | fakegcs | mariadb (informational; some assertions branch on it).
+#   E2E_IMPLEMENTATION  redpanda | versitygw | minio | fakegcs | mariadb | keycloak (informational; some assertions branch on it).
 #
 # Downstream consumers writing their own platform e2e against
 # buckety-controller: do NOT source this file from outside this
@@ -720,4 +720,63 @@ wait_until() {
     sleep 3
   done
   fail "not within ${timeout}s: $what"
+}
+
+# ---- keycloak helpers (coupled camp: assume the e2e Keycloak, a
+# Deployment keycloak in namespace keycloak whose bootstrap admin
+# password is in its env, as backing-services/keycloak runs it) ----
+
+# kc_admin <kcadm.sh args...>
+# Runs kcadm.sh as the bootstrap admin inside the Keycloak pod. The
+# password stays in the pod: kcadm reads it from the container's
+# env. Caller checks the exit code.
+kc_admin() {
+  # shellcheck disable=SC2016 # expanded in the pod, not here
+  kcg -n "${E2E_KEYCLOAK_NAMESPACE:-keycloak}" exec deploy/keycloak -c keycloak -- bash -c '
+    k() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm-e2e.config; }
+    k config credentials --server http://localhost:8080 --realm master \
+      --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null 2>&1
+    k "$@"' _ "$@"
+}
+
+# keycloak_realm_exists <realm>
+keycloak_realm_exists() {
+  kc_admin get "realms/$1" --fields realm >/dev/null 2>&1
+}
+
+# keycloak_client_id <realm> <clientId>
+# Echoes the client's internal id, empty when it does not exist.
+keycloak_client_id() {
+  kc_admin get clients -r "$1" -q "clientId=$2" --fields id --format csv --noquotes 2>/dev/null || true
+}
+
+# keycloak_grant_controller <realm>
+# Gives the controller's service account in the master realm the
+# roles of the realm's <realm>-realm client, which Keycloak gives the
+# creator of a realm: what a platform does before a Buckety adopts a
+# realm the controller did not create.
+keycloak_grant_controller() {
+  local roles
+  roles="$(kc_admin get-roles -r master --cclientid "$1-realm" --fields name --format csv --noquotes)" \
+    || fail "cannot list the roles of client $1-realm in master"
+  local args=()
+  for r in $roles; do args+=(--rolename "$r"); done
+  kc_admin add-roles -r master --uusername service-account-buckety --cclientid "$1-realm" "${args[@]}" >/dev/null \
+    || fail "cannot grant the controller the roles of $1-realm"
+}
+
+# wait_event <kind/name> <reason> [timeoutSeconds]
+# Waits for an Event with the reason on the object.
+wait_event() {
+  local target="$1" reason="$2" timeout="${3:-90}" kind="${1%%/*}" name="${1#*/}"
+  log "waiting for an Event $reason on $target (timeout ${timeout}s)"
+  local deadline=$(( $(date +%s) + timeout ))
+  while (( $(date +%s) < deadline )); do
+    if kc get events --field-selector "involvedObject.name=$name,reason=$reason" -o name 2>/dev/null | grep -q .; then
+      return 0
+    fi
+    sleep 3
+  done
+  kc get events --field-selector "involvedObject.name=$name" >&2 || true
+  fail "no Event $reason on $kind/$name"
 }

@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# What a platform adds next to buckety-controller for a keycloak
+# backend: the snippets ConfigMap and the Role that lets the
+# controller read that one object. The backend config is
+# ../buckety-controller.yaml, its env ../controller-env-patch.yaml.
+namespace: buckety
+resources:
+- rbac.yaml
+configMapGenerator:
+- name: realm-snippets
+  files:
+  - snippets/base.json
+  - snippets/secure.json
+  - snippets/20-oauth2-proxy.json
+  - snippets/90-support-user.json
+generatorOptions:
+  # The backend config names the ConfigMap; the controller reads it
+  # by that name and re-reads it within a minute of a change.
+  disableNameSuffixHash: true

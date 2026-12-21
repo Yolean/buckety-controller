@@ -1,0 +1,21 @@
+{
+  "clients": [
+    {
+      "clientId": "oauth2-proxy",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "serviceAccountsEnabled": true,
+      "redirectUris": "${parameters['redirectUris']}"
+    }
+  ],
+  "users": [
+    {"username": "service-account-oauth2-proxy", "enabled": true, "serviceAccountClientId": "oauth2-proxy"}
+  ],
+  "roles": {
+    "realm": [{"name": "support"}]
+  },
+  "groups": [
+    {"name": "support", "path": "/support", "realmRoles": ["support"]}
+  ]
+}

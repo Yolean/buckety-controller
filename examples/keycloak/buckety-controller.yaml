@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/pkg/config/schema/buckety-controller.schema.json
+# A keycloak backend: realms named <namespace>-<name>, made from the
+# snippets in the ConfigMap realm-snippets (platform/), with the
+# realm snippets and two declared parameters defaulted here so that a
+# tenant's Buckety only says what differs.
+backends:
+
+- name: site-realms
+  driver: keycloak
+  allowedNamePrefixes:
+  - ${namespace}-
+  parameters:
+    realm: base.json,secure.json
+    passwordMinLength: "12"
+    redirectUris: https://app.example.com/*
+  config:
+    # In-cluster, as the controller reaches Keycloak.
+    url: https://keycloak.keycloak.svc.cluster.local:8443
+    clientId: ${KEYCLOAK_BUCKETY_CLIENT_ID}
+    clientSecret: ${KEYCLOAK_BUCKETY_CLIENT_SECRET}
+    caSecret:
+      namespace: keycloak
+      name: keycloak-tls
+    # The public URL clients see; access Secrets carry the issuer
+    # https://login.example.com/realms/<realm>.
+    issuerBaseUrl: https://login.example.com
+    snippets:
+      configMap: realm-snippets
+      parameters:
+        passwordMinLength:
+          type: integer
+          minimum: 8
+          maximum: 128
+        redirectUris:
+          type: stringList
+          pattern: '^https://[^,*]+(/\*)?$'
+  defaults:
+    zone: eu

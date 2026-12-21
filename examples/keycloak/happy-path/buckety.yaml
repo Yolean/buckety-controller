@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: shop
+spec:
+  backend: keycloak
+  # Realm names are global in Keycloak; the backend confines each
+  # namespace to names starting with "<namespace>-".
+  name: ${namespace}-${name}
+  parameters:
+    # realm, passwordMinLength and redirectUris come from the
+    # backend's parameter defaults; the Buckety adds features.
+    features: 20-oauth2-proxy.json,90-support-user.json
+    redirectUris: https://shop.example.com/*,https://admin.shop.example.com/*
+  retentionPolicy: Delete

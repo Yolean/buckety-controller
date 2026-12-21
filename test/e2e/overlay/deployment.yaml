@@ -51,3 +51,11 @@ spec:
               name: mysql-buckety
               key: password
               optional: true
+        # Optional so clusters without the Keycloak backing service
+        # (backing-services/keycloak-secret.sh not run) still start.
+        - name: KEYCLOAK_BUCKETY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-buckety
+              key: client-secret
+              optional: true
