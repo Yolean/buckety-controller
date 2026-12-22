@@ -1,0 +1,77 @@
+# One Apache Kafka broker with the settings per-access credentials
+# expect (docs/kadm.md, The broker), as test/integration/kafka.sh runs
+# it in Docker: CLIENT is SASL_SSL with SCRAM-SHA-512, and the only
+# listener outside the Pod; PLAINTEXT is on localhost, where install.sh
+# creates the controller's own credential. The certificate is in Secret
+# kafka-tls, which install.sh makes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: kafka
+spec:
+  selector:
+    app: kafka
+  ports:
+  - name: client
+    port: 9095
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: kafka
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      enableServiceLinks: false
+      containers:
+      - name: kafka
+        image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+        env:
+        - {name: CLUSTER_ID, value: buckety-selftest-00000}
+        - {name: KAFKA_NODE_ID, value: "1"}
+        - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+        - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093"}
+        - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER}
+        - {name: KAFKA_LISTENERS, value: "PLAINTEXT://localhost:9092,CONTROLLER://localhost:9093,CLIENT://:9095"}
+        - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://localhost:9092,CLIENT://kafka.kafka.svc.cluster.local:9095"}
+        - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,CLIENT:SASL_SSL"}
+        - {name: KAFKA_INTER_BROKER_LISTENER_NAME, value: PLAINTEXT}
+        - {name: KAFKA_SASL_ENABLED_MECHANISMS, value: SCRAM-SHA-512}
+        - name: KAFKA_LISTENER_NAME_CLIENT_SCRAM___SHA___512_SASL_JAAS_CONFIG
+          value: org.apache.kafka.common.security.scram.ScramLoginModule required;
+        - {name: KAFKA_LISTENER_NAME_CLIENT_SSL_KEYSTORE_TYPE, value: PEM}
+        - {name: KAFKA_LISTENER_NAME_CLIENT_SSL_KEYSTORE_LOCATION, value: /etc/kafka/tls/tls-combined.pem}
+        - {name: KAFKA_AUTHORIZER_CLASS_NAME, value: org.apache.kafka.metadata.authorizer.StandardAuthorizer}
+        - {name: KAFKA_SUPER_USERS, value: "User:ANONYMOUS;User:buckety-controller"}
+        - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+        - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+        - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+        - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+        - {name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR, value: "1"}
+        - {name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR, value: "1"}
+        - {name: KAFKA_CONNECTIONS_MAX_REAUTH_MS, value: "10000"}
+        - {name: KAFKA_HEAP_OPTS, value: "-Xmx384m -Xms384m"}
+        ports:
+        - containerPort: 9095
+        readinessProbe:
+          tcpSocket:
+            port: 9095
+          periodSeconds: 3
+        volumeMounts:
+        - name: tls
+          mountPath: /etc/kafka/tls
+          readOnly: true
+      volumes:
+      - name: tls
+        secret:
+          secretName: kafka-tls
