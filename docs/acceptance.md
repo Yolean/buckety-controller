@@ -48,7 +48,7 @@ tell you. An interrupted run fails, with the checks it did not finish
 skipped.
 
 Backends are tested at the same time. A run over all seven drivers
-took under three minutes on a 4 CPU single-node cluster, with
+took two to three minutes on a 4 CPU single-node cluster, with
 the controller down for about 20 seconds of it. The longest is the
 mail bridge, which learns of a new or a revoked key only when the
 kubelet updates its accounts file, a minute or more for each.
@@ -223,6 +223,8 @@ while the controller is up.
   skipped.
 - That a mail arrives. The bridge's or SendGrid's acceptance is the
   end of what is checked.
+- What a longer downtime does: the controller is down for as long as
+  the checks take, less than a minute.
 - That a Secret stays unchanged over a longer time: it is compared
   within seconds of the restart.
 - Access from another namespace (`sharedWith`), `bucketySelector`,
