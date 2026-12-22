@@ -208,27 +208,50 @@ s3_bucket_exists() {
   fi
 }
 
+# pod_output <name-prefix> <kubectl run flags...> -- <args...>
+# Runs a pod to completion and echoes its combined output; returns
+# non-zero unless the pod succeeded. Use this, not `kubectl run -i`,
+# whenever the output is asserted on: attaching can miss a fast
+# pod's output entirely while still exiting 0 (seen as an empty
+# list-objects-v2 and an empty get-bucket-lifecycle-configuration).
+# Here the output is read from the pod's log after it has finished.
+# Every step checks its own status: callers invoke this in
+# conditions, where `set -e` is off.
+pod_output() {
+  local pod="$1-$RANDOM" phase="" rc=1
+  shift
+  kc run "$pod" --restart=Never "$@" </dev/null >/dev/null || return 1
+  local deadline=$(( $(date +%s) + 120 ))
+  while (( $(date +%s) < deadline )); do
+    phase="$(kc get pod "$pod" -o jsonpath='{.status.phase}')" || phase=""
+    [[ "$phase" == Succeeded || "$phase" == Failed ]] && break
+    sleep 0.5
+  done
+  case "$phase" in
+    Succeeded) kc logs "$pod" && rc=0;;
+    Failed) kc logs "$pod" || true;;
+    *) log "pod $pod did not finish within 120s (phase '$phase')"
+      kc describe pod "$pod" >&2 || true;;
+  esac
+  kc delete pod "$pod" --wait=false >/dev/null || true
+  return "$rc"
+}
+
 # s3_api <endpoint> <access> <secret> <s3api subcommand and args...>
 # Runs an arbitrary s3api call via an ephemeral aws-cli pod and
 # echoes its combined output. Caller checks the exit code.
 s3_api() {
   local endpoint="$1" access="$2" secret="$3"
   shift 3
-  kc run --rm -i --restart=Never --quiet \
+  pod_output awscli-api \
     --image="$AWSCLI_IMAGE" \
     --env="AWS_ACCESS_KEY_ID=$access" \
     --env="AWS_SECRET_ACCESS_KEY=$secret" \
-    "awscli-api-$RANDOM" -- \
-    s3api "$@" --endpoint-url "$endpoint" </dev/null 2>&1
+    -- s3api "$@" --endpoint-url "$endpoint"
 }
 
 # s3_object_exists <bucket> <key> <endpoint> <access> <secret>
-# Exit-code-only presence check via head-object. Do NOT assert
-# object presence by parsing list output: `kubectl run -i` can
-# miss a fast pod's stdout entirely (attach race) while the exit
-# code, taken from pod status, stays reliable - seen as an empty
-# list-objects-v2 capture failing the adoption scenario on a
-# bucket that provably held the object.
+# Exit-code-only presence check via head-object.
 s3_object_exists() {
   local bucket="$1" key="$2" endpoint="$3" access="$4" secret="$5"
   log "verifying S3 object '$bucket/$key' at $endpoint"
@@ -294,10 +317,9 @@ resource_absent() {
 # values are bare hosts (schemes are the consumer's choice);
 # these emulator-coupled helpers speak plain http.
 gcs_api() {
-  kc run --rm -i --restart=Never --quiet \
+  pod_output curl-check \
     --image=curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40 \
-    "curl-check-$RANDOM" -- \
-    -sfS "$1" </dev/null 2>&1
+    -- -sfS "$1"
 }
 
 # gcs_bucket_exists <bucket> <endpoint>
@@ -357,8 +379,7 @@ secret_owned_label() {
 
 # gcs_object_exists <bucket> <endpoint> <key>
 # Exit-code-only presence check via the object metadata GET (curl
-# -f exits non-zero on 404). Same attach-race rationale as
-# s3_object_exists. Slash-free keys only.
+# -f exits non-zero on 404). Slash-free keys only.
 gcs_object_exists() {
   local bucket="$1" endpoint="$2" key="$3"
   log "verifying GCS object '$bucket/$key' at $endpoint"
