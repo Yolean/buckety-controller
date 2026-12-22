@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# The mail family's backing services: mailbridge, the bridge the
+# mailbridge backend writes accounts for, and Mailpit, its SMTP
+# upstream, whose API shows what was delivered. The sendgrid backend
+# needs none: its scenarios check the Secrets, and nothing calls
+# SendGrid. Run ../mail-secret.sh first: it creates the certificates,
+# the accounts Secret and the sendgrid key slots.
+namespace: mail
+resources:
+- namespace.yaml
+- mailpit.yaml
+- mailbridge.yaml

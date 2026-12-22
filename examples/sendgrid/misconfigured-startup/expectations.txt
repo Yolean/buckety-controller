@@ -1,0 +1,9 @@
+# <variant-filename> <regex>
+# Patterns match against raw JSON-formatted controller log. Quoted
+# field names appear as \", so regexes use distinctive substrings
+# rather than literal quote matching.
+strict-decode.yaml          unknown field.*regoin
+missing-required.yaml       missing required field.*region
+undefined-var.yaml          keys.*secretRef.*env substitution is not supported here
+third-slot.yaml             keys.c: the key slots are a and b
+active-not-a-slot.yaml      is not a slot under keys

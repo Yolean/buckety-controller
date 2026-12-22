@@ -1,0 +1,110 @@
+# mailbridge, as a platform runs it for the mailbridge backend: HTTPS
+# with a certificate from the e2e mail CA, the accounts file mounted
+# from the Secret the controller writes (as a directory, so that the
+# kubelet updates it and the bridge's reload sees the change), and
+# Mailpit as its SMTP upstream over STARTTLS, verified with the same
+# CA.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mailbridge-config
+data:
+  config.json: |
+    {
+      "tls": {"certFile": "/etc/mailbridge/tls/tls.crt", "keyFile": "/etc/mailbridge/tls/tls.key"},
+      "accountsFile": "/etc/mailbridge/accounts/accounts.json",
+      "reloadInterval": "2s",
+      "upstream": {
+        "timeout": "20s",
+        "smtp": {
+          "host": "mailpit.mail.svc.cluster.local",
+          "port": 1025,
+          "tls": "starttls",
+          "ca": "/etc/mailbridge/smtp/ca.crt"
+        }
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailbridge
+spec:
+  selector:
+    app: mailbridge
+  ports:
+  - name: https
+    port: 443
+    targetPort: https
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailbridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mailbridge
+  template:
+    metadata:
+      labels:
+        app: mailbridge
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: mailbridge
+        image: ghcr.io/yolean/mailbridge:f55de80cf3da2ad0d3344c003f3531c32bb56301@sha256:b18a3ace934f8622fb11a08cfc5b3e899f830064ffdf655cddbed591ece77997
+        args: ["-config", "/etc/mailbridge/config/config.json"]
+        ports:
+        - name: https
+          containerPort: 8443
+        - name: metrics
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+          periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/mailbridge/config
+          readOnly: true
+        - name: tls
+          mountPath: /etc/mailbridge/tls
+          readOnly: true
+        - name: accounts
+          mountPath: /etc/mailbridge/accounts
+          readOnly: true
+        - name: smtp-ca
+          mountPath: /etc/mailbridge/smtp
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: mailbridge-config
+      - name: tls
+        secret:
+          secretName: mailbridge-tls
+      - name: accounts
+        secret:
+          secretName: mailbridge-accounts
+      - name: smtp-ca
+        secret:
+          secretName: mail-ca

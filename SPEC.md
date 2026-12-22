@@ -76,6 +76,8 @@ classes — they pick the named thing their cluster offers.
 | `gcs` | Google Cloud Storage, provisioned via the native JSON API | `cloud.google.com/go/storage` | fake-gcs-server |
 | `mysql` | MariaDB and MySQL databases, one user per access | `github.com/go-sql-driver/mysql` | MariaDB |
 | `keycloak` | Keycloak 26 realms from platform-provided JSON snippets; an access reads a confidential client's secret ([`docs/keycloak.md`](./docs/keycloak.md)) | Keycloak Admin REST API (`net/http`) | Keycloak 26.8 in dev mode |
+| `mailbridge` | Outgoing mail through a [mailbridge](https://github.com/Yolean/mailbridge): a sender per Buckety, an account with a key of its own per access ([`docs/mail.md`](./docs/mail.md)) | the bridge's accounts Secret (Kubernetes API) | mailbridge with an SMTP upstream (Mailpit) |
+| `sendgrid` | Outgoing mail through SendGrid: a sender per Buckety, the cluster's key from the active key slot per access ([`docs/mail.md`](./docs/mail.md)) | none: Secrets only, nothing calls SendGrid | Secrets only |
 
 Driver names are short, semantic, and stable; they MUST NOT
 change after v1alpha1 ships. New drivers — `minio-admin` for
@@ -84,7 +86,9 @@ follow-ups, not v1alpha1. The `gcs` driver shipped as the first
 such follow-up and `mysql` as the second (same v1alpha1 CRDs,
 additive driver registration), and `keycloak` as the third
 ([`docs/keycloak.md`](./docs/keycloak.md)), which adds snippet
-templates and the SnippetDrift condition.
+templates and the SnippetDrift condition. `mailbridge` and
+`sendgrid` followed as the mail family
+([`docs/mail.md`](./docs/mail.md)).
 
 The `gcs` / `s3` boundary: the s3 driver's client-library bet
 covers GCS on the DATA path (HMAC keys work with SigV4 against
@@ -777,6 +781,15 @@ a family; a PostgreSQL driver would make a database family. Nor is
 driver would make a `realm` family, named for its resource-type
 key.
 
+The mail family (`mailbridge`, `sendgrid`) is defined in
+`pkg/drivers/mail`, and named for its service kind; its
+resource-type key is `mailbox`. A Buckety on a mail backend is a
+sender: its resolved name is the local part, the backend's
+`domain` the domain. The family has no parameters at all, so every
+mail Buckety is portable, and both drivers write the same Secret
+keys (`mailbox`, `endpoint`, `apiKey`, `ca.crt` for a private CA).
+[`docs/mail.md`](./docs/mail.md) is the family's contract.
+
 ## Schemas
 
 Two schemas per driver, generated from Go types using y-cluster's
@@ -804,7 +817,9 @@ standalone whole-document schemas for editors (the
 kubernetes-json-schema pattern): `buckety.schema.json` plus one
 per family and per driver (`buckety-blobstore` for the
 object-store family, `buckety-gcs`, `buckety-s3`,
-`buckety-kadm`, `buckety-mysql`) and `bucketyaccess.schema.json`.
+`buckety-kadm`, `buckety-mysql`, `buckety-keycloak`, and
+`buckety-mail` for the mail family, whose drivers have no
+parameters of their own) and `bucketyaccess.schema.json`.
 The suffix forms a specialize/generalize ladder walked by
 switching the URL: the family rung accepts only family-common
 parameters, so a resource annotated with it provably stays
@@ -945,6 +960,8 @@ identity:
 - `mysql` driver → key `database` carrying the database name.
 - `keycloak` driver → key `realm`
   carrying the realm name.
+- `mailbridge` and `sendgrid` drivers (the mail family) → key
+  `mailbox` carrying the sender address.
 - Future drivers follow the same pattern: `namespace`, etc.
 
 The resource-type key is the unambiguous handle a consumer uses
@@ -1447,6 +1464,8 @@ Required CI matrix for v1alpha1:
 | `gcs`  | fakegcs (fake-gcs-server; covers the JSON-API control plane — real-GCS-only behaviours like HMAC auth enforcement, the 90-day UBLA disable window and the serviceAccounts IAM surface (no iam.googleapis.com or bucket-IAM emulation; unit-tested against an httptest fake instead) are documented, not e2e-gated) |
 | `mysql` | mariadb (MariaDB 10.11; the driver's integration test covers MariaDB 10.11 and 11.4 and MySQL 8.0 and 8.4 in a separate CI job, `test/integration/mysql.sh`) |
 | `keycloak` | keycloak (Keycloak 26.8 in dev mode, plain HTTP in-cluster; see *E2E coverage* in [`docs/keycloak.md`](./docs/keycloak.md) for how each scenario reads for a realm) |
+| `mailbridge` | mailbridge (the published image, with Mailpit as its SMTP upstream over STARTTLS; *E2E coverage* in [`docs/mail.md`](./docs/mail.md)) |
+| `sendgrid` | sendgrid (key slots with test values; nothing calls SendGrid) |
 
 Adding an implementation later (e.g. AWS S3 once the project has
 credentials and a budget) requires no example or harness changes,

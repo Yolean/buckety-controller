@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/pkg/config/schema/buckety-controller.schema.json
+# Controller config for e2e with the sendgrid driver. The key slots
+# are Secrets in the controller's namespace with random test values
+# (backing-services/mail-secret.sh); nothing calls SendGrid, the
+# scenarios check what access Secrets get.
+backends:
+
+- name: site-mail
+  driver: sendgrid
+  config:
+    domain: example.com
+    region: eu
+    keys:
+      a: {secretRef: sendgrid-key-a}
+      b: {secretRef: sendgrid-key-b}
+    active: a
+  defaults:
+    zone: e2e

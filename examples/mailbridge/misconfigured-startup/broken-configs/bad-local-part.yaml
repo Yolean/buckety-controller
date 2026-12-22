@@ -1,0 +1,9 @@
+backends:
+- name: site-mail
+  driver: mailbridge
+  config:
+    domain: example.com
+    localPart:
+      pattern: '(unclosed'
+    endpoint: https://mailbridge.mail.svc.cluster.local
+    accountsSecretRef: {namespace: mail, name: mailbridge-accounts}

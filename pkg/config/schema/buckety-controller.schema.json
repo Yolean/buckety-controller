@@ -21,8 +21,8 @@
           },
           "driver": {
             "type": "string",
-            "enum": ["kadm", "s3", "gcs", "mysql", "keycloak"],
-            "description": "Registered driver name. The compiled-in set for this repo's binary is kadm, s3, gcs, mysql and keycloak."
+            "enum": ["kadm", "s3", "gcs", "mysql", "keycloak", "mailbridge", "sendgrid"],
+            "description": "Registered driver name. The compiled-in set for this repo's binary is kadm, s3, gcs, mysql, keycloak, mailbridge and sendgrid."
           },
           "config": {
             "type": "object",

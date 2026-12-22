@@ -7,6 +7,7 @@ package bucketyaccess
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -181,8 +182,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return ctrl.Result{}, bkyErr
 			case bkyErr == nil:
 				backend, ok := r.Config.Lookup(bky.Spec.Backend)
+				// A backend name that now runs another driver cannot
+				// revoke what the Buckety's driver granted: its
+				// RevokeAccess would succeed without touching the
+				// credential (a mailbridge account would keep
+				// sending). Treated as missing.
+				if ok && bky.Status.Driver != "" && backend.Driver.Name() != bky.Status.Driver {
+					if access.Status.PrincipalRevocable {
+						return r.blockDeletion(ctx, &access,
+							fmt.Sprintf("backend %q now runs driver %q, not %q, which granted it; restore the backend's driver to let this BucketyAccess go", bky.Spec.Backend, backend.Driver.Name(), bky.Status.Driver))
+					}
+					ok = false
+				}
 				if !ok && access.Status.PrincipalRevocable {
-					return r.blockDeletion(ctx, &access, bky.Spec.Backend)
+					return r.blockDeletion(ctx, &access,
+						fmt.Sprintf("backend %q is not registered in buckety-controller.yaml; restore it to let this BucketyAccess go", bky.Spec.Backend))
 				}
 				if ok {
 					if err := backend.Driver.RevokeAccess(ctx, access.Status.Principal); err != nil {
@@ -311,16 +325,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // blockDeletion keeps the finalizer of an access whose minted
-// credential has no backend to be revoked against. Letting the
+// credential has no backend to be revoked against (missing, or
+// running another driver); why says which. Letting the
 // finalizer go would orphan it, so deletion blocks with the same
 // remedy as Buckety deletion under retentionPolicy=Delete: restore
 // the backend in buckety-controller.yaml. Static shared principals
 // (Revocable=false) release as in v1alpha1 - their revoke is a
 // no-op, and blocking them would wedge scenarios like backend
 // renames.
-func (r *Reconciler) blockDeletion(ctx context.Context, access *bucketyv1.BucketyAccess, backendName string) (ctrl.Result, error) {
+func (r *Reconciler) blockDeletion(ctx context.Context, access *bucketyv1.BucketyAccess, why string) (ctrl.Result, error) {
 	base := access.DeepCopy()
-	msg := fmt.Sprintf("cannot revoke principal %q: backend %q is not registered in buckety-controller.yaml; restore it to let this BucketyAccess go", access.Status.Principal, backendName)
+	msg := fmt.Sprintf("cannot revoke principal %q: %s", access.Status.Principal, why)
 	status.Event(r.Recorder, access, base.Status.Conditions, "Ready", metav1.ConditionFalse, "BackendUnavailable",
 		corev1.EventTypeWarning, "DeletionBlocked", msg)
 	status.Set(&access.Status.Conditions, "Ready", metav1.ConditionFalse, "BackendUnavailable", msg, access.Generation)
@@ -480,7 +495,7 @@ func (r *Reconciler) grant(ctx context.Context, req ctrl.Request, access, baseAc
 	// and dead-end in AlreadyExists on the Create attempt. The
 	// update path stamps LabelOwnedSecret, which is what migrates
 	// pre-label Secrets into the scoped cache.
-	err = r.writeSecret(ctx, access, &existing, apierrors.IsNotFound(getErr), res.SecretData)
+	err = r.writeSecret(ctx, access, &existing, apierrors.IsNotFound(getErr), res.SecretData, res.SecretAnnotations)
 	if err != nil {
 		// A credential minted in this pass and not written anywhere
 		// is held by nobody and recorded nowhere: status.principal
@@ -619,11 +634,12 @@ func (r *Reconciler) deleteOwnedSecret(ctx context.Context, access *bucketyv1.Bu
 }
 
 // writeSecret creates or updates the access's credentials Secret
-// with owner-ref, LabelOwnedSecret and the driver's data. existing
-// is the live-read state (ignored when notFound); a no-op update
-// is skipped so steady-state requeues do not bump
-// resourceVersion.
-func (r *Reconciler) writeSecret(ctx context.Context, access *bucketyv1.BucketyAccess, existing *corev1.Secret, notFound bool, data map[string][]byte) error {
+// with owner-ref, LabelOwnedSecret, the driver's data and the
+// driver's annotations: those under registry.AnnotationPrefix are
+// exactly annotations, others on the Secret are kept. existing is
+// the live-read state (ignored when notFound); a no-op update is
+// skipped so steady-state requeues do not bump resourceVersion.
+func (r *Reconciler) writeSecret(ctx context.Context, access *bucketyv1.BucketyAccess, existing *corev1.Secret, notFound bool, data map[string][]byte, annotations map[string]string) error {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      access.Spec.CredentialsSecretName,
@@ -640,6 +656,23 @@ func (r *Reconciler) writeSecret(ctx context.Context, access *bucketyv1.BucketyA
 		secret.Labels = map[string]string{}
 	}
 	secret.Labels[bucketyv1.LabelOwnedSecret] = "true"
+	for k := range secret.Annotations {
+		if _, keep := annotations[k]; strings.HasPrefix(k, registry.AnnotationPrefix) && !keep {
+			delete(secret.Annotations, k)
+		}
+	}
+	for k, v := range annotations {
+		if !strings.HasPrefix(k, registry.AnnotationPrefix) {
+			return fmt.Errorf("driver annotation %q is not under %s", k, registry.AnnotationPrefix)
+		}
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
+		}
+		secret.Annotations[k] = v
+	}
+	if len(secret.Annotations) == 0 {
+		secret.Annotations = nil
+	}
 	secret.Type = corev1.SecretTypeOpaque
 	secret.Data = data
 	if notFound {

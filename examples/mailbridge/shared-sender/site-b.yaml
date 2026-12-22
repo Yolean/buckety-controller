@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-mail.schema.json
+# Another site on the same address. Applied by assert.sh once
+# site-a's account exists, without adoption: Adopt, which it then
+# sets to join the address.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: site-b
+spec:
+  backend: site-mail
+  name: noreply
+  retentionPolicy: Delete
+  defaultAccess:
+    role: Writer
+    credentialsSecretName: site-b

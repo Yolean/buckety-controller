@@ -51,7 +51,7 @@ func (r *Reconciler) reconcileSelector(ctx context.Context, req ctrl.Request, ac
 			return ctrl.Result{}, nil
 		}
 		if !backendOK && access.Status.PrincipalRevocable {
-			return r.blockDeletion(ctx, access, access.Spec.Backend)
+			return r.blockDeletion(ctx, access, fmt.Sprintf("backend %q is not registered in buckety-controller.yaml; restore it to let this BucketyAccess go", access.Spec.Backend))
 		}
 		if backendOK {
 			if err := backend.Driver.RevokeAccess(ctx, access.Status.Principal); err != nil {

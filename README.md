@@ -2,11 +2,11 @@
 
 A small in-cluster operator that provisions named resources on
 backing services (Kafka topics, S3 buckets, MySQL databases,
-Keycloak realms) and
+Keycloak realms, mail senders) and
 mints `secretKeyRef`-friendly credentials Secrets for consumers.
 
-> **Status: v1alpha1 shipped.** Five drivers (`kadm`, `s3`,
-> `gcs`, `mysql`, `keycloak`) are implemented and covered by the e2e suite in CI. Every commit on
+> **Status: v1alpha1 shipped.** Seven drivers (`kadm`, `s3`,
+> `gcs`, `mysql`, `keycloak`, `mailbridge`, `sendgrid`) are implemented and covered by the e2e suite in CI. Every commit on
 > `main` pins a reproducible image build in
 > [`deploy/kustomize/release/`](./deploy/kustomize/release), and
 > the same digest is pushed to `ghcr.io/yolean/buckety-controller`
@@ -57,7 +57,7 @@ here. The deviations are operational, not architectural:
 
 ## Status
 
-v1alpha1. Five drivers shipped:
+v1alpha1. Seven drivers shipped:
 
 | Driver | Backing services | Notes |
 | --- | --- | --- |
@@ -66,10 +66,13 @@ v1alpha1. Five drivers shipped:
 | `gcs` | Google Cloud Storage via the native JSON API | Bucket create/update/delete with location, uniform bucket-level access, versioning and lifecycle parameters. Access Secrets carry a static HMAC pair (S3-protocol data path); all consumers receive the same pair. Driver 0.2 adds opt-in per-bucket service accounts (`parameters.serviceAccount`): a bucket-scoped GCP SA whose key JSON lands in each access Secret for OAuth2 bearer-token auth (`examples/gcs/service-account/`). |
 | `mysql` | MariaDB 10.11+ and MySQL 8 | Database create/drop with `characterSet` and `collation` parameters. Each access gets its own user, with grants for its role on that one database (`Reader`: `SELECT`; `ReadWrite`: data and schema changes). Every name is confined to the backend's `namePrefix`; see [`docs/mysql.md`](./docs/mysql.md) for the account it needs and why. |
 | `keycloak` | Keycloak 26 | Realm create/delete from JSON snippets in a ConfigMap the platform owns, with typed snippet parameters the backend declares; features (clients, users, groups, roles, identity providers) are added to existing realms by partial import, and differences between a realm and its realm snippets are reported as `SnippetDrift`, not changed. An access (`role: Reader`) reads the secret of a confidential client the snippets define; see [`docs/keycloak.md`](./docs/keycloak.md). |
+| `mailbridge` | [mailbridge](https://github.com/Yolean/mailbridge), a SendGrid v3 send subset in front of an SMTP server or SendGrid | The mail family: a Buckety is a sender, `<name>@<the backend's domain>`. Each access gets a key of its own, whose hash and sender the driver writes into the bridge's accounts Secret; revoke removes it. See [`docs/mail.md`](./docs/mail.md). |
+| `sendgrid` | SendGrid | The mail family, with the same Secret keys as `mailbridge`: every access gets the cluster's key from the active of two key slots and the region's API host; rotation is a slot switch and a restart. See [`docs/mail.md`](./docs/mail.md). |
 
 e2e coverage in CI runs against Redpanda (`kadm`), VersityGW +
 MinIO (`s3`), fake-gcs-server (`gcs`), MariaDB (`mysql`) and
-Keycloak 26.8 (`keycloak`); driver integration tests against
+Keycloak 26.8 (`keycloak`) and mailbridge with an SMTP upstream
+(`mailbridge`, and `sendgrid`'s Secrets); driver integration tests against
 Apache Kafka 4.4 (`kadm` per-access credentials), MariaDB and MySQL
 (`mysql`) and Keycloak 26.8 (`keycloak`). The other listed S3
 backends share the same client library and the same e2e shape; if

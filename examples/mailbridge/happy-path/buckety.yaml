@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-mail.schema.json
+# A site's outgoing mail: the sender's local part is the Buckety's
+# name, its domain the backend's. The same Buckety works on a
+# sendgrid backend.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: site-mail
+spec:
+  backend: site-mail
+  retentionPolicy: Delete

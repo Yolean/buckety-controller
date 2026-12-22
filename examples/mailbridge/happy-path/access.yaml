@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: site-mail
+spec:
+  bucketyRef:
+    name: site-mail
+  credentialsSecretName: site-mail
+  # Mail is send-only: Writer or ReadWrite.
+  role: Writer

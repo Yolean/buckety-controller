@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-mail.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: newsletter
+spec:
+  backend: site-mail
+  retentionPolicy: Delete
+---
+# Two workloads sending as the same sender: both get the cluster's
+# key, so both are rewritten on rotation.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: newsletter-app
+spec:
+  bucketyRef:
+    name: newsletter
+  credentialsSecretName: newsletter-app
+  role: Writer
+---
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: newsletter-worker
+spec:
+  bucketyRef:
+    name: newsletter
+  credentialsSecretName: newsletter-worker
+  role: ReadWrite

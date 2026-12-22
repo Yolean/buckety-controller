@@ -250,7 +250,18 @@ type GrantResult struct {
 	// nothing records it, and left alone it would count against
 	// backend key quotas forever.
 	Minted bool
+	// SecretAnnotations are annotations the controller sets on the
+	// minted Secret, for facts about the credential that are not
+	// credentials and not consumer keys (the sendgrid driver's key
+	// slot). Keys must be under AnnotationPrefix. The controller
+	// owns that prefix on the Secrets it mints: an annotation under
+	// it that the driver no longer returns is removed.
+	SecretAnnotations map[string]string
 }
+
+// AnnotationPrefix is the prefix of GrantResult.SecretAnnotations
+// keys.
+const AnnotationPrefix = "buckety.yolean.se/"
 
 // Factory builds a Driver from its raw `config:` block as it
 // appears in buckety-controller.yaml. The block is delivered as
@@ -334,8 +345,29 @@ func ValidateAccess(d Driver, req AccessRequest) error {
 // SecretReader returns the data of the Secret namespace/name. The
 // controller reads it from the API server uncached: such Secrets
 // (a broker CA in the Kafka namespace) are not the controller's own
-// and carry no owned label.
+// and carry no owned label. An empty namespace is the controller's
+// own namespace.
 type SecretReader func(ctx context.Context, namespace, name string) (map[string][]byte, error)
+
+// SecretUpdater reads the Secret namespace/name from the API server,
+// calls mutate with its data (never nil), and writes the data back
+// when mutate reports a change. A write that conflicts with another
+// writer reads and mutates again, so mutate must be repeatable. A
+// Secret that does not exist is mutated from empty data and created
+// when mutate reports a change. An empty namespace is the
+// controller's own namespace.
+type SecretUpdater func(ctx context.Context, namespace, name string, mutate func(data map[string][]byte) (changed bool, err error)) error
+
+// UseSecretUpdater hands u to drivers with the optional capability
+// UseSecretUpdater(SecretUpdater): drivers whose backend reads its
+// credentials from a Secret the controller writes, such as the
+// mailbridge driver's accounts Secret. Drivers without it are
+// skipped. Called once at startup, before the manager starts.
+func UseSecretUpdater(d Driver, u SecretUpdater) {
+	if s, ok := d.(interface{ UseSecretUpdater(SecretUpdater) }); ok {
+		s.UseSecretUpdater(u)
+	}
+}
 
 // UseSecretReader hands r to drivers with the optional capability
 // UseSecretReader(SecretReader): drivers that take material from a

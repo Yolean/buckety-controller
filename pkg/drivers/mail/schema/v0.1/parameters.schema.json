@@ -1,0 +1,8 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "mail family Buckety parameters",
+  "description": "Schema for Buckety.spec.parameters when the resolved driver is in the mail family (mailbridge, sendgrid). The mail drivers take no parameters: the sender's local part is spec.name (default metadata.name) and its domain the backend's, so a Buckety on a mail backend is portable between the two drivers. See docs/mail.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {}
+}

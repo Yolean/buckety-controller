@@ -8,7 +8,7 @@
 # cluster with backing services available.
 #
 # Inputs (env):
-#   IMPLEMENTATIONS    Comma-separated. Default: redpanda,versitygw,minio,fakegcs,mariadb,keycloak.
+#   IMPLEMENTATIONS    Comma-separated. Default: redpanda,versitygw,minio,fakegcs,mariadb,keycloak,mailbridge,sendgrid.
 #                      Each maps via $IMPL_DRIVER below to a driver.
 #   SCENARIOS          Optional comma-separated scenario directory
 #                      names (e.g. adoption,backend-stickiness) to run
@@ -58,7 +58,7 @@ HERE="$(here)"
 REPO="$(cd "$HERE/../.." && pwd)"
 CONTROLLER_NS="${CONTROLLER_NS:-buckety}"
 KEEP_FAILED="${KEEP_FAILED:-false}"
-IMPLEMENTATIONS="${IMPLEMENTATIONS:-redpanda,versitygw,minio,fakegcs,mariadb,keycloak}"
+IMPLEMENTATIONS="${IMPLEMENTATIONS:-redpanda,versitygw,minio,fakegcs,mariadb,keycloak,mailbridge,sendgrid}"
 
 # Map implementation -> driver. Scenario discovery uses this to
 # pick which examples/<driver>/* to run for each implementation.
@@ -69,6 +69,8 @@ declare -A IMPL_DRIVER=(
   [fakegcs]=gcs
   [mariadb]=mysql
   [keycloak]=keycloak
+  [mailbridge]=mailbridge
+  [sendgrid]=sendgrid
 )
 # Map implementation -> the backend name its config declares for
 # the driver-agnostic scenarios. backend-stickiness renames it to
@@ -81,6 +83,8 @@ declare -A IMPL_BACKEND=(
   [fakegcs]=gcs
   [mariadb]=mysql
   [keycloak]=keycloak
+  [mailbridge]=site-mail
+  [sendgrid]=site-mail
 )
 
 log() { printf '[run.sh] %s\n' "$*" >&2; }

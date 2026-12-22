@@ -25,6 +25,7 @@ nothing else:
 | `buckety-kadm.schema.json` | the kadm driver set (`partitions`, `replicationFactor`, `config.*`) - kadm is not in a family |
 | `buckety-mysql.schema.json` | the mysql driver set (`characterSet`, `collation`) - mysql is not in a family |
 | `buckety-keycloak.schema.json` | the keycloak driver set (`realm`, `features`, and keys the backend declares for its snippets, checked at admission) - keycloak is not in a family |
+| `buckety-mail.schema.json` | none: the mail family (`mailbridge`, `sendgrid`) takes no parameters, so a Buckety annotated with it provisions on either |
 | `bucketyaccess.schema.json` | (BucketyAccess; parameters unconstrained) |
 | `bucketyaccess-kadm.schema.json` | (BucketyAccess) the kadm access parameters (`consumerGroupPrefix`) |
 | `bucketyaccess-keycloak.schema.json` | (BucketyAccess) the keycloak access parameters (`clientId`) |

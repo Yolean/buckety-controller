@@ -1,0 +1,9 @@
+# <variant-filename> <regex>
+# Patterns match against raw JSON-formatted controller log. Quoted
+# field names appear as \", so regexes use distinctive substrings
+# rather than literal quote matching.
+strict-decode.yaml          unknown field.*endpiont
+missing-required.yaml       missing required field.*domain
+undefined-var.yaml          endpoint: env substitution is not supported here
+http-endpoint.yaml          must be an https URL
+bad-local-part.yaml         localPart: pattern

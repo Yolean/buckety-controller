@@ -1,0 +1,85 @@
+# The SMTP server mailbridge delivers to: Mailpit, which keeps what it
+# receives in memory and lists it on its HTTP API, so a scenario can
+# see that a message sent through mailbridge arrived. SMTP requires
+# STARTTLS, with a certificate from the e2e mail CA (mail-secret.sh):
+# mailbridge has no plaintext option.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+spec:
+  selector:
+    app: mailpit
+  ports:
+  - name: smtp
+    port: 1025
+    targetPort: smtp
+  - name: http
+    port: 8025
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailpit
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mailpit
+  template:
+    metadata:
+      labels:
+        app: mailpit
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: mailpit
+        image: docker.io/axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+        env:
+        - name: MP_SMTP_TLS_CERT
+          value: /tls/tls.crt
+        - name: MP_SMTP_TLS_KEY
+          value: /tls/tls.key
+        - name: MP_SMTP_REQUIRE_STARTTLS
+          value: "true"
+        - name: MP_DATABASE
+          value: /tmp/mailpit.db
+        ports:
+        - name: smtp
+          containerPort: 1025
+        - name: http
+          containerPort: 8025
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tls
+        secret:
+          secretName: mailpit-tls
+      - name: tmp
+        emptyDir: {}

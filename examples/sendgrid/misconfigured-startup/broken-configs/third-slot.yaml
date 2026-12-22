@@ -1,0 +1,10 @@
+backends:
+- name: site-mail
+  driver: sendgrid
+  config:
+    domain: example.com
+    region: eu
+    keys:
+      a: {secretRef: sendgrid-key-a}
+      c: {secretRef: sendgrid-key-c}
+    active: a

@@ -5,6 +5,7 @@ import (
 
 	"github.com/Yolean/buckety-controller/pkg/drivers/gcs"
 	"github.com/Yolean/buckety-controller/pkg/drivers/kadm"
+	"github.com/Yolean/buckety-controller/pkg/drivers/mailbridge"
 	"github.com/Yolean/buckety-controller/pkg/drivers/mysql"
 	"github.com/Yolean/buckety-controller/pkg/drivers/registry"
 )
@@ -19,6 +20,8 @@ func TestRestoresFromSecret(t *testing.T) {
 		"kadm":  {&kadm.Driver{}, true},
 		"mysql": {&mysql.Driver{}, true},
 		"gcs":   {&gcs.Driver{}, false},
+		// an account comes back with the key the access's Secret holds
+		"mailbridge": {&mailbridge.Driver{}, true},
 	} {
 		if got := registry.RestoresFromSecret(c.d); got != c.want {
 			t.Errorf("%s: RestoresFromSecret %v, want %v", name, got, c.want)

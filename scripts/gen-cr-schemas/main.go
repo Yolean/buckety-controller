@@ -15,6 +15,7 @@
 //	buckety-kadm.schema.json          kadm driver parameters (no family)
 //	buckety-mysql.schema.json         mysql driver parameters (no family)
 //	buckety-keycloak.schema.json      keycloak driver parameters (no family)
+//	buckety-mail.schema.json          mail family parameters (none; mailbridge, sendgrid)
 //	bucketyaccess.schema.json         any driver, parameters unconstrained
 //	bucketyaccess-kadm.schema.json    kadm driver access parameters
 //	bucketyaccess-keycloak.schema.json keycloak driver access parameters
@@ -46,7 +47,7 @@ func main() {
 		desc       string
 	}{
 		{"", "",
-			"Standalone editor schema for a Buckety against any backend. spec.parameters is unconstrained at this level; SPECIALIZE by switching the $schema URL suffix: buckety-blobstore (portable across bucket backends), buckety-gcs, buckety-s3, buckety-kadm, buckety-mysql, buckety-keycloak."},
+			"Standalone editor schema for a Buckety against any backend. spec.parameters is unconstrained at this level; SPECIALIZE by switching the $schema URL suffix: buckety-blobstore (portable across bucket backends), buckety-gcs, buckety-s3, buckety-kadm, buckety-mysql, buckety-keycloak, buckety-mail."},
 		// "blobstore" is the user-facing name of the object-store
 		// driver family (pkg/drivers/objectstore) - it matches how
 		// consumers talk about these resources (blobs namespaces
@@ -63,6 +64,11 @@ func main() {
 			"Standalone editor schema for a Buckety whose backend resolves to the mysql driver (a MariaDB/MySQL database). mysql is not in a driver family; GENERALIZE to buckety for no parameter constraints. spec.name must resolve to a name starting with the backend's namePrefix, e.g. b_${namespace}_${name}; admission enforces it."},
 		{"keycloak", "pkg/drivers/keycloak/schema/v0.1/parameters.schema.json",
 			"Standalone editor schema for a Buckety whose backend resolves to the keycloak driver (a Keycloak realm made from platform snippets). keycloak is not in a driver family; GENERALIZE to buckety for no parameter constraints. Keys the backend declares for its snippets are checked at admission against the declaration, which this schema cannot see."},
+		// The mail family's drivers (mailbridge, sendgrid) take no
+		// parameters of their own, so the family rung is the only
+		// one: there is nothing to specialize to.
+		{"mail", "pkg/drivers/mail/schema/v0.1/parameters.schema.json",
+			"Standalone editor schema for a Buckety whose backend resolves to a driver of the mail family (mailbridge, sendgrid): a sender, whose local part is spec.name (default metadata.name) and whose domain is the backend's. The mail drivers take no parameters, so the same Buckety provisions on either; see docs/mail.md. GENERALIZE to buckety for no parameter constraints."},
 	}
 
 	must(os.MkdirAll("schema", 0o755))
