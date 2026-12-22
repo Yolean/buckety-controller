@@ -19,7 +19,9 @@ on:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Every implementation runs in sequence, about 55 minutes in all.
+    # A timeout is reported as "cancelled" and skips publish.
+    timeout-minutes: 75
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       digest: ${{ steps.release.outputs.digest }}
