@@ -1,0 +1,11 @@
+backends:
+- name: keycloak
+  driver: keycloak
+  allowedNamePrefixes:
+  - ${namespace}-
+  config:
+    url: http://keycloak.keycloak.svc.cluster.local:8080
+    clientId: buckety
+    clientSecret: ${BUCKETY_E2E_UNSET_VAR}
+    snippets:
+      configMap: realm-snippets

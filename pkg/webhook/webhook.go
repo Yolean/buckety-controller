@@ -176,6 +176,7 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 		if err := backend.Driver.ValidateUpdateParameters(oldParams, params); err != nil {
 			return admission.Denied(fmt.Sprintf("spec.parameters: %v", err))
 		}
+		warnings = append(warnings, registry.UpdateWarnings(backend.Driver, oldParams, params)...)
 		if removed := removedConfigKeys(oldParams, params); len(removed) > 0 {
 			msg := fmt.Sprintf("spec.parameters: %s removed; the backend keeps the value last applied, which buckety no longer manages (pass-through config.* keys are not reverted)", strings.Join(removed, ", "))
 			warnings = append(warnings, msg)
@@ -185,6 +186,9 @@ func (v *Validator) validateBuckety(ctx context.Context, req admission.Request) 
 			}
 		}
 	} else if err := backend.Driver.ValidateParameters(params); err != nil {
+		return admission.Denied(fmt.Sprintf("spec.parameters: %v", err))
+	}
+	if err := registry.CheckRequiredParameters(backend.Driver, params); err != nil {
 		return admission.Denied(fmt.Sprintf("spec.parameters: %v", err))
 	}
 

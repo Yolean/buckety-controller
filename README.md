@@ -1,11 +1,12 @@
 # buckety-controller
 
 A small in-cluster operator that provisions named resources on
-backing services (Kafka topics, S3 buckets, MySQL databases) and
+backing services (Kafka topics, S3 buckets, MySQL databases,
+Keycloak realms) and
 mints `secretKeyRef`-friendly credentials Secrets for consumers.
 
-> **Status: v1alpha1 shipped.** Four drivers (`kadm`, `s3`,
-> `gcs`, `mysql`) are implemented and covered by the e2e suite in CI. Every commit on
+> **Status: v1alpha1 shipped.** Five drivers (`kadm`, `s3`,
+> `gcs`, `mysql`, `keycloak`) are implemented and covered by the e2e suite in CI. Every commit on
 > `main` pins a reproducible image build in
 > [`deploy/kustomize/release/`](./deploy/kustomize/release), and
 > the same digest is pushed to `ghcr.io/yolean/buckety-controller`
@@ -56,7 +57,7 @@ here. The deviations are operational, not architectural:
 
 ## Status
 
-v1alpha1. Four drivers shipped:
+v1alpha1. Five drivers shipped:
 
 | Driver | Backing services | Notes |
 | --- | --- | --- |
@@ -64,11 +65,13 @@ v1alpha1. Four drivers shipped:
 | `s3` | S3-compatible (VersityGW, MinIO, AWS S3, Cloudflare R2, Hetzner, GCS interop) | Bucket create/delete. v1alpha1: all consumers receive the backend's root keys. |
 | `gcs` | Google Cloud Storage via the native JSON API | Bucket create/update/delete with location, uniform bucket-level access, versioning and lifecycle parameters. Access Secrets carry a static HMAC pair (S3-protocol data path); all consumers receive the same pair. Driver 0.2 adds opt-in per-bucket service accounts (`parameters.serviceAccount`): a bucket-scoped GCP SA whose key JSON lands in each access Secret for OAuth2 bearer-token auth (`examples/gcs/service-account/`). |
 | `mysql` | MariaDB 10.11+ and MySQL 8 | Database create/drop with `characterSet` and `collation` parameters. Each access gets its own user, with grants for its role on that one database (`Reader`: `SELECT`; `ReadWrite`: data and schema changes). Every name is confined to the backend's `namePrefix`; see [`docs/mysql.md`](./docs/mysql.md) for the account it needs and why. |
+| `keycloak` | Keycloak 26 | Realm create/delete from JSON snippets in a ConfigMap the platform owns, with typed snippet parameters the backend declares; features (clients, users, groups, roles, identity providers) are added to existing realms by partial import, and differences between a realm and its realm snippets are reported as `SnippetDrift`, not changed. An access (`role: Reader`) reads the secret of a confidential client the snippets define; see [`docs/keycloak.md`](./docs/keycloak.md). |
 
 e2e coverage in CI runs against Redpanda (`kadm`), VersityGW +
-MinIO (`s3`), fake-gcs-server (`gcs`) and MariaDB (`mysql`);
-driver integration tests against Apache Kafka 4.4 (`kadm`
-per-access credentials) and MariaDB and MySQL (`mysql`). The other listed S3
+MinIO (`s3`), fake-gcs-server (`gcs`), MariaDB (`mysql`) and
+Keycloak 26.8 (`keycloak`); driver integration tests against
+Apache Kafka 4.4 (`kadm` per-access credentials), MariaDB and MySQL
+(`mysql`) and Keycloak 26.8 (`keycloak`). The other listed S3
 backends share the same client library and the same e2e shape; if
 you hit a compatibility issue with one of them, please file an
 issue. For `gcs`, behaviours the emulator cannot exercise (HMAC

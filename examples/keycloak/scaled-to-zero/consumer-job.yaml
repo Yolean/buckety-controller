@@ -1,0 +1,37 @@
+# A client credentials grant with the Secret alone, while the
+# controller is scaled to zero. The secret is read from the mounted
+# file, so it is in no command line.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dial-tone-token
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: token
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        env:
+        - name: ISSUER
+          valueFrom: { secretKeyRef: { name: dial-tone-openid, key: issuer } }
+        - name: CLIENT_ID
+          valueFrom: { secretKeyRef: { name: dial-tone-openid, key: clientId } }
+        command: [sh, -ec]
+        args:
+        - |
+          curl -fsS "$ISSUER/protocol/openid-connect/token" \
+            --data grant_type=client_credentials \
+            --data-urlencode "client_id=$CLIENT_ID" \
+            --data-urlencode client_secret@/creds/clientSecret -o /tmp/token
+          grep -q '"access_token"' /tmp/token
+          echo "token issued for $CLIENT_ID"
+        volumeMounts:
+        - name: creds
+          mountPath: /creds
+          readOnly: true
+      volumes:
+      - name: creds
+        secret:
+          secretName: dial-tone-openid

@@ -1,0 +1,10 @@
+backends:
+- name: keycloak
+  driver: keycloak
+  allowedNamePrefixes:
+  - ${namespace}-
+  config:
+    url: http://keycloak.keycloak.svc.cluster.local:8080
+    clientId: buckety
+    clientSecret: literal
+    # snippets.configMap is required: realms are made from snippets.

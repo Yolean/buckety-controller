@@ -75,13 +75,16 @@ classes — they pick the named thing their cluster offers.
 | `s3` | S3 API (VersityGW, MinIO, AWS S3, R2, Hetzner, GCS interop) | `github.com/aws/aws-sdk-go-v2/service/s3` | VersityGW + MinIO |
 | `gcs` | Google Cloud Storage, provisioned via the native JSON API | `cloud.google.com/go/storage` | fake-gcs-server |
 | `mysql` | MariaDB and MySQL databases, one user per access | `github.com/go-sql-driver/mysql` | MariaDB |
+| `keycloak` | Keycloak 26 realms from platform-provided JSON snippets; an access reads a confidential client's secret ([`docs/keycloak.md`](./docs/keycloak.md)) | Keycloak Admin REST API (`net/http`) | Keycloak 26.8 in dev mode |
 
 Driver names are short, semantic, and stable; they MUST NOT
 change after v1alpha1 ships. New drivers — `minio-admin` for
 scoped MinIO IAM, `versitygw-iam` for scoped VersityGW IAM — are
 follow-ups, not v1alpha1. The `gcs` driver shipped as the first
 such follow-up and `mysql` as the second (same v1alpha1 CRDs,
-additive driver registration).
+additive driver registration), and `keycloak` as the third
+([`docs/keycloak.md`](./docs/keycloak.md)), which adds snippet
+templates and the SnippetDrift condition.
 
 The `gcs` / `s3` boundary: the s3 driver's client-library bet
 covers GCS on the DATA path (HMAC keys work with SigV4 against
@@ -641,6 +644,12 @@ Two categories of parameter keys:
    what it would fall back to is the backend's business. Admission
    allows the update with a warning naming the removed keys.
 
+A driver that renders JSON snippets (the `keycloak` driver) adds
+a third category: keys the backend config declares, each with a
+type and constraints, which only fill snippet placeholders. They
+are validated like driver-known keys, against the declaration;
+see *Snippet templates* in [`docs/keycloak.md`](./docs/keycloak.md).
+
 Naming conventions per driver:
 
 - **Prefer the backend's own names.** If Kafka calls a thing
@@ -763,7 +772,10 @@ applied against minio, versitygw and the GCS emulator.
 Subfamily hierarchies (definitions shared by a subset of a
 family) are deferred until a third bucket driver forces the
 question; today the family is flat and small. `mysql` is not in
-a family; a PostgreSQL driver would make a database family.
+a family; a PostgreSQL driver would make a database family. Nor is
+`keycloak`: a second identity provider
+driver would make a `realm` family, named for its resource-type
+key.
 
 ## Schemas
 
@@ -931,6 +943,8 @@ identity:
 - `s3` driver → key `bucket` carrying the resolved bucket name
   on the backend.
 - `mysql` driver → key `database` carrying the database name.
+- `keycloak` driver → key `realm`
+  carrying the realm name.
 - Future drivers follow the same pattern: `namespace`, etc.
 
 The resource-type key is the unambiguous handle a consumer uses
@@ -1432,6 +1446,7 @@ Required CI matrix for v1alpha1:
 | `s3`   | versitygw, minio |
 | `gcs`  | fakegcs (fake-gcs-server; covers the JSON-API control plane — real-GCS-only behaviours like HMAC auth enforcement, the 90-day UBLA disable window and the serviceAccounts IAM surface (no iam.googleapis.com or bucket-IAM emulation; unit-tested against an httptest fake instead) are documented, not e2e-gated) |
 | `mysql` | mariadb (MariaDB 10.11; the driver's integration test covers MariaDB 10.11 and 11.4 and MySQL 8.0 and 8.4 in a separate CI job, `test/integration/mysql.sh`) |
+| `keycloak` | keycloak (Keycloak 26.8 in dev mode, plain HTTP in-cluster; see *E2E coverage* in [`docs/keycloak.md`](./docs/keycloak.md) for how each scenario reads for a realm) |
 
 Adding an implementation later (e.g. AWS S3 once the project has
 credentials and a budget) requires no example or harness changes,
@@ -1491,6 +1506,18 @@ and the corresponding GHA secret.
   operator-driven - delete the access Secret and the next
   reconcile mints a fresh key and revokes the previous one.
 - Multi-cluster federation.
+- A client for secret stores. Kubernetes Secrets are the only
+  secret interface: backend credentials come in from Secrets
+  (environment, substituted at startup), minted credentials go out
+  as Secrets. A cluster with a vault declares External Secrets
+  Operator resources around the controller (`ExternalSecret` in,
+  `PushSecret` with `updatePolicy: IfNotExists` to escrow an
+  access's credentials); see *Secrets in and out* in
+  [`docs/keycloak.md`](./docs/keycloak.md).
+- Ordering between Bucketies. When one Buckety's backend resource
+  needs another's (a realm whose event listener writes to a topic),
+  deployment tooling applies it after the other is `Ready`; until
+  then its `EnsureBuckety` may fail and back off.
 - Admission webhook for cross-resource invariants. Per-resource
   parameter validation (against per-driver schemas) and
   naming-template resolution ARE in scope; the webhook reads the

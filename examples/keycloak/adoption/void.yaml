@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+# Collides with a pre-created empty realm: adopted under the default
+# policy.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: adopt-void
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  retentionPolicy: Delete

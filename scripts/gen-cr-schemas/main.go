@@ -14,8 +14,10 @@
 //	buckety-s3.schema.json            full s3 driver parameters
 //	buckety-kadm.schema.json          kadm driver parameters (no family)
 //	buckety-mysql.schema.json         mysql driver parameters (no family)
+//	buckety-keycloak.schema.json      keycloak driver parameters (no family)
 //	bucketyaccess.schema.json         any driver, parameters unconstrained
 //	bucketyaccess-kadm.schema.json    kadm driver access parameters
+//	bucketyaccess-keycloak.schema.json keycloak driver access parameters
 //
 // Run via `go run ./scripts/gen-cr-schemas` from the repo root; CI
 // asserts the output is committed (git diff --exit-code -- schema/).
@@ -44,7 +46,7 @@ func main() {
 		desc       string
 	}{
 		{"", "",
-			"Standalone editor schema for a Buckety against any backend. spec.parameters is unconstrained at this level; SPECIALIZE by switching the $schema URL suffix: buckety-blobstore (portable across bucket backends), buckety-gcs, buckety-s3, buckety-kadm, buckety-mysql."},
+			"Standalone editor schema for a Buckety against any backend. spec.parameters is unconstrained at this level; SPECIALIZE by switching the $schema URL suffix: buckety-blobstore (portable across bucket backends), buckety-gcs, buckety-s3, buckety-kadm, buckety-mysql, buckety-keycloak."},
 		// "blobstore" is the user-facing name of the object-store
 		// driver family (pkg/drivers/objectstore) - it matches how
 		// consumers talk about these resources (blobs namespaces
@@ -59,6 +61,8 @@ func main() {
 			"Standalone editor schema for a Buckety whose backend resolves to the kadm driver. kadm is deliberately not in a driver family (families are per service kind); GENERALIZE to buckety for no parameter constraints."},
 		{"mysql", "pkg/drivers/mysql/schema/v0.1/parameters.schema.json",
 			"Standalone editor schema for a Buckety whose backend resolves to the mysql driver (a MariaDB/MySQL database). mysql is not in a driver family; GENERALIZE to buckety for no parameter constraints. spec.name must resolve to a name starting with the backend's namePrefix, e.g. b_${namespace}_${name}; admission enforces it."},
+		{"keycloak", "pkg/drivers/keycloak/schema/v0.1/parameters.schema.json",
+			"Standalone editor schema for a Buckety whose backend resolves to the keycloak driver (a Keycloak realm made from platform snippets). keycloak is not in a driver family; GENERALIZE to buckety for no parameter constraints. Keys the backend declares for its snippets are checked at admission against the declaration, which this schema cannot see."},
 	}
 
 	must(os.MkdirAll("schema", 0o755))
@@ -80,7 +84,7 @@ func main() {
 	}
 	write("schema/bucketyaccess.schema.json",
 		wrap("bucketyaccess", "BucketyAccess",
-			"Standalone editor schema for a BucketyAccess. Driver-specific spec.parameters validation happens at admission; this schema leaves it unconstrained. SPECIALIZE by switching the $schema URL suffix: bucketyaccess-kadm.",
+			"Standalone editor schema for a BucketyAccess. Driver-specific spec.parameters validation happens at admission; this schema leaves it unconstrained. SPECIALIZE by switching the $schema URL suffix: bucketyaccess-kadm, bucketyaccess-keycloak.",
 			"BucketyAccess", deepCopy(accessSpec), deepCopy(accessStatus)))
 	kadmAccess := deepCopy(accessSpec)
 	params := loadJSON("pkg/drivers/kadm/schema/v0.2/access-parameters.schema.json")
@@ -90,6 +94,14 @@ func main() {
 		wrap("bucketyaccess-kadm", "BucketyAccess (kadm)",
 			"Standalone editor schema for a BucketyAccess whose Buckety's backend resolves to the kadm driver. Admission also checks that consumerGroupPrefix starts with the access's namespace and a dot, and requires one for Reader and ReadWrite on a backend with per-access credentials. GENERALIZE to bucketyaccess for no parameter constraints.",
 			"BucketyAccess", kadmAccess, deepCopy(accessStatus)))
+	keycloakAccess := deepCopy(accessSpec)
+	params = loadJSON("pkg/drivers/keycloak/schema/v0.1/access-parameters.schema.json")
+	delete(params, "$schema")
+	keycloakAccess["properties"].(doc)["parameters"] = params
+	write("schema/bucketyaccess-keycloak.schema.json",
+		wrap("bucketyaccess-keycloak", "BucketyAccess (keycloak)",
+			"Standalone editor schema for a BucketyAccess whose Buckety's backend resolves to the keycloak driver: the access reads the secret of a confidential client the Buckety's snippets define. Admission also requires spec.role Reader. GENERALIZE to bucketyaccess for no parameter constraints.",
+			"BucketyAccess", keycloakAccess, deepCopy(accessStatus)))
 }
 
 // crdSchema extracts the served version's spec and status schemas

@@ -1,0 +1,9 @@
+# <variant-filename> <regex>
+# Patterns match against raw JSON-formatted controller log. Quoted
+# field names appear as \", so regexes use distinctive substrings
+# rather than literal quote matching.
+strict-decode.yaml          unknown field.*ulr
+missing-required.yaml       missing required field.*snippets.configMap
+undefined-var.yaml          clientSecret: undefined variable.*BUCKETY_E2E_UNSET_VAR
+declared-own-key.yaml       snippets.parameters.realm.*driver's own parameters
+default-out-of-range.yaml   parameters.passwordMinLength: 4 is below the minimum 8

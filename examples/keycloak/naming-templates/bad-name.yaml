@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+# A label value cannot hold a character a realm name refuses (both
+# are letters, digits, '-', '_' and '.'), so the illegal character is
+# in the template's literal text: a realm name has no '/'.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: bad-name
+spec:
+  backend: keycloak
+  name: "${namespace}-${name}/v1"
+  retentionPolicy: Delete

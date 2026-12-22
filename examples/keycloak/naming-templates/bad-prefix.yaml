@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+# Realm names are global in Keycloak: the backend confines each
+# namespace to names starting with "<namespace>-", and a template
+# that resolves outside them is refused.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: bad-prefix
+spec:
+  backend: keycloak
+  name: "${backend.zone}-${name}"
+  retentionPolicy: Delete

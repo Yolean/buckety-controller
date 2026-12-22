@@ -14,6 +14,9 @@ namespace: buckety
 resources:
 - ../../../deploy/kustomize/base
 - ../../../deploy/kustomize/webhook-certgen
+# The keycloak backend's snippets ConfigMap and the Role to read it,
+# as a platform deploys them; unused by the other implementations.
+- ../../../examples/keycloak/platform
 patches:
 - path: deployment.yaml
   target:

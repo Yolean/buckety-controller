@@ -1,0 +1,24 @@
+# The controller reads the snippets ConfigMap through the API server,
+# by name: get on that one object, nothing else in the namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: buckety-controller-realm-snippets
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  resourceNames: [realm-snippets]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: buckety-controller-realm-snippets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: buckety-controller-realm-snippets
+subjects:
+- kind: ServiceAccount
+  name: buckety-controller
+  namespace: buckety

@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: bad-template
+spec:
+  backend: keycloak
+  name: "${namespace}-${label['no.such/label']}-${name}"
+  retentionPolicy: Delete

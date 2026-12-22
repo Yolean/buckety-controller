@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "keycloak driver backend config",
+  "description": "Schema for the config: block under a backend entry whose driver is keycloak (Keycloak 26.x). A Buckety is a realm created from realm snippets and completed with feature snippets by partial import; a BucketyAccess reads the secret of a confidential client the snippets define. See docs/keycloak.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["url", "clientId", "clientSecret", "snippets"],
+  "definitions": {
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["string", "integer", "number", "boolean", "stringList"], "description": "Which strings the parameter accepts and the JSON value they render: string; integer (no leading zeros, +, spaces or exponent, signed 64-bit); number (JSON number grammar, written as given); boolean (true or false); stringList (comma-separated, no empty items, no duplicates, no surrounding spaces; renders a JSON array and must be the whole value of a placeholder)."},
+        "enum": {"type": "array", "items": {"type": "string"}, "description": "Accepted values as written (string, integer, each stringList item)."},
+        "pattern": {"type": "string", "description": "RE2 expression, unanchored as in JSON Schema (string, each stringList item)."},
+        "minLength": {"type": "integer", "minimum": 0, "description": "In Unicode code points (string, each stringList item)."},
+        "maxLength": {"type": "integer", "minimum": 0, "description": "In Unicode code points (string, each stringList item)."},
+        "minimum": {"type": "number", "description": "Inclusive (integer, number)."},
+        "maximum": {"type": "number", "description": "Inclusive (integer, number)."}
+      }
+    }
+  },
+  "properties": {
+    "url": {
+      "type": "string",
+      "pattern": "^https?://",
+      "description": "Base URL of Keycloak, of its admin API and token endpoint, as the controller reaches it, e.g. https://keycloak.keycloak.svc.cluster.local:8443."
+    },
+    "clientId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The controller's confidential client in the master realm, with a service account whose only role is the master realm's create-realm. envsubst:\"true\"."
+    },
+    "clientSecret": {
+      "type": "string",
+      "minLength": 1,
+      "description": "That client's secret; use ${VAR} interpolation from a Secret-sourced env var. envsubst:\"true\"."
+    },
+    "caSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "name"],
+      "description": "A Secret holding the PEM CA of Keycloak's certificate, read through the Kubernetes API and cached for a minute. The controller verifies its connection against it and copies it into access Secrets as ca.crt. Absent: system roots, and no ca.crt.",
+      "properties": {
+        "namespace": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "default": "ca.crt"}
+      }
+    },
+    "issuerBaseUrl": {
+      "type": "string",
+      "pattern": "^https?://",
+      "description": "Public base URL of Keycloak. Set, access Secrets carry issuer <issuerBaseUrl>/realms/<realm>; absent, the issuer of the realm's OpenID discovery document as the controller reads it."
+    },
+    "snippets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configMap"],
+      "properties": {
+        "configMap": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the snippets ConfigMap in the controller's own namespace, read by name (RBAC get on that object only)."
+        },
+        "parameters": {
+          "type": "object",
+          "description": "The Buckety parameters snippets may use as ${parameters['key']}, each with a type and constraints. realm and features cannot be declared.",
+          "additionalProperties": {"$ref": "#/definitions/parameter"}
+        }
+      }
+    }
+  }
+}

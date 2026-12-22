@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: keep-me
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  parameters:
+    features: 20-oauth2-proxy.json,90-support-user.json
+  retentionPolicy: Retain
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: drop-me
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  parameters:
+    features: 20-oauth2-proxy.json,90-support-user.json
+  retentionPolicy: Delete

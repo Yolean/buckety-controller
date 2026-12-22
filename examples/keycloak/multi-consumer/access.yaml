@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shared-openid
+spec:
+  bucketyRef:
+    name: shared
+  credentialsSecretName: shared-openid
+  role: Reader
+  parameters:
+    clientId: ${name}-openid
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# The same client again, for a second workload: the same secret.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shared-openid-again
+spec:
+  bucketyRef:
+    name: shared
+  credentialsSecretName: shared-openid-again
+  role: Reader
+  parameters:
+    clientId: ${name}-openid
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# Another client of the realm, from a feature snippet.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shared-proxy
+spec:
+  bucketyRef:
+    name: shared
+  credentialsSecretName: shared-proxy
+  role: Reader
+  parameters:
+    clientId: oauth2-proxy
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# A public client has no secret: Ready=False, reason GrantFailed.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shared-spa
+spec:
+  bucketyRef:
+    name: shared
+  credentialsSecretName: shared-spa
+  role: Reader
+  parameters:
+    clientId: spa
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# A client Keycloak makes in every realm, which no snippet defines:
+# an access reads only clients the snippets define, so this one is
+# Ready=False, reason GrantFailed.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: shared-builtin
+spec:
+  bucketyRef:
+    name: shared
+  credentialsSecretName: shared-builtin
+  role: Reader
+  parameters:
+    clientId: broker

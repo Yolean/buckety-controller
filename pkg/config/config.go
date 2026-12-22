@@ -245,6 +245,7 @@ func Load(dir string) (*Loaded, error) {
 		if err != nil {
 			return nil, fmt.Errorf("backends[%d] %q: %w", i, b.Name, err)
 		}
+		registry.UseBackendDefaults(drv, b.Defaults)
 		var parameters map[string]string
 		if len(b.Parameters) > 0 {
 			if err := yaml.UnmarshalStrict(b.Parameters, &parameters); err != nil {

@@ -1,0 +1,18 @@
+{
+  "realm": "${name}",
+  "enabled": true,
+  "displayName": "Realm ${name}",
+  "sslRequired": "external",
+  "passwordPolicy": "length(${parameters['passwordMinLength']}) and digits(1) and notUsername",
+  "clients": [
+    {
+      "clientId": "${name}-openid",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "serviceAccountsEnabled": true,
+      "redirectUris": "${parameters['redirectUris']}",
+      "webOrigins": ["+"]
+    }
+  ]
+}

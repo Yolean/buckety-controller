@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/pkg/config/schema/buckety-controller.schema.json
+# Controller config for e2e against Keycloak 26 in dev mode
+# (backing-services/keycloak). The client and its secret are made by
+# backing-services/keycloak-secret.sh and the bootstrap Job; the
+# snippets ConfigMap and its Role come from examples/keycloak/platform
+# through overlay/.
+backends:
+
+- name: keycloak
+  driver: keycloak
+  allowedNamePrefixes:
+  - ${namespace}-
+  parameters:
+    realm: base.json
+    passwordMinLength: "12"
+    redirectUris: https://app.example.com/*
+  config:
+    url: http://keycloak.keycloak.svc.cluster.local:8080
+    clientId: buckety
+    clientSecret: ${KEYCLOAK_BUCKETY_CLIENT_SECRET}
+    snippets:
+      configMap: realm-snippets
+      parameters:
+        passwordMinLength:
+          type: integer
+          minimum: 8
+          maximum: 128
+        redirectUris:
+          type: stringList
+          pattern: '^https://[^,*]+(/\*)?$'
+  defaults:
+    zone: e2e

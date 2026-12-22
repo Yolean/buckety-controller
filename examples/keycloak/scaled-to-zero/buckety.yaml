@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: dial-tone
+spec:
+  backend: keycloak
+  name: ${namespace}-${name}
+  retentionPolicy: Delete
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: dial-tone-openid
+spec:
+  bucketyRef:
+    name: dial-tone
+  credentialsSecretName: dial-tone-openid
+  role: Reader
+  parameters:
+    clientId: ${name}-openid

@@ -1,0 +1,5 @@
+{
+  "users": [
+    {"username": "support-agent", "enabled": true, "groups": ["/support"]}
+  ]
+}

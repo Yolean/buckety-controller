@@ -1,0 +1,47 @@
+# Two workloads' credentials, two clients of one realm: each gets a
+# token by client credentials grant, and Keycloak names the client it
+# issued the token to (azp). The secrets are read from mounted files,
+# so they are in no command line.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: shared-tokens
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: tokens
+        image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        command: [sh, -ec]
+        args:
+        - |
+          for c in openid proxy; do
+            issuer="$(cat /creds/$c/issuer)"
+            id="$(cat /creds/$c/clientId)"
+            curl -fsS "$issuer/protocol/openid-connect/token" \
+              --data grant_type=client_credentials \
+              --data-urlencode "client_id=$id" \
+              --data-urlencode "client_secret@/creds/$c/clientSecret" -o /tmp/token
+            grep -q '"access_token"' /tmp/token
+            # The access token's payload, base64url without padding.
+            payload="$(sed 's/.*"access_token":"[^.]*\.\([^.]*\)\..*/\1/' /tmp/token | tr '_-' '/+')"
+            while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+            echo "$payload" | base64 -d | grep -q "\"azp\":\"$id\""
+            echo "token issued to $id"
+          done
+        volumeMounts:
+        - name: openid
+          mountPath: /creds/openid
+          readOnly: true
+        - name: proxy
+          mountPath: /creds/proxy
+          readOnly: true
+      volumes:
+      - name: openid
+        secret:
+          secretName: shared-openid
+      - name: proxy
+        secret:
+          secretName: shared-proxy

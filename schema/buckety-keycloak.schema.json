@@ -1,0 +1,279 @@
+{
+  "$id": "https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Standalone editor schema for a Buckety whose backend resolves to the keycloak driver (a Keycloak realm made from platform snippets). keycloak is not in a driver family; GENERALIZE to buckety for no parameter constraints. Keys the backend declares for its snippets are checked at admission against the declaration, which this schema cannot see.",
+  "properties": {
+    "apiVersion": {
+      "enum": [
+        "buckety.yolean.se/v1alpha1"
+      ],
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "Buckety"
+      ],
+      "type": "string"
+    },
+    "metadata": {
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "properties": {
+        "adoption": {
+          "default": "AdoptEmpty",
+          "description": "What happens when the resolved backend resource\nalready exists at first reconcile. AdoptEmpty (the\ndefault) adopts only content-free resources; Adopt\nclaims a resource with pre-existing content.\nAdopted resources are never deleted from the\nbackend, whatever retentionPolicy says. See SPEC.md\nsection \"Adoption\".\n",
+          "enum": [
+            "AdoptEmpty",
+            "Adopt"
+          ],
+          "type": "string"
+        },
+        "backend": {
+          "description": "Name of a backend defined in the controller's config\nfile. Immutable after creation.\n",
+          "minLength": 1,
+          "type": "string"
+        },
+        "defaultAccess": {
+          "description": "Single-consumer shortcut. Materialises an implicit\nBucketyAccess of the same name; reclaimed via\nowner-ref when an explicit BucketyAccess arrives or\nthis field is removed. See SPEC.md.\n",
+          "properties": {
+            "credentialsSecretName": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "role": {
+              "default": "ReadWrite",
+              "enum": [
+                "Reader",
+                "Writer",
+                "ReadWrite"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "credentialsSecretName"
+          ],
+          "type": "object"
+        },
+        "name": {
+          "description": "Optional name template. Resolved once at first\nreconcile and frozen in status.backendResourceName.\nDefaults to metadata.name if omitted. See SPEC.md\nsection \"Naming templates\" for the grammar.\n",
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Schema for Buckety.spec.parameters when the resolved driver is keycloak. All values are strings per the CRD contract. Beyond realm and features, the backend declares the keys its snippets use (config snippets.parameters), each with a type; admission checks them against the declaration, which this schema cannot see. Nothing is immutable, but realm snippets and declared values apply when the realm is created only: admission warns on such changes, and the SnippetDrift condition reports where a realm differs from its snippets.",
+          "properties": {
+            "features": {
+              "description": "Comma-separated keys of feature snippets: partial import requests (users, groups, clients, roles, identityProviders), each imported in order with ifResourceExists SKIP, and again on a later pass when something it defines is missing.",
+              "pattern": "^[-._a-zA-Z0-9]+(,[-._a-zA-Z0-9]+)*$",
+              "type": "string"
+            },
+            "realm": {
+              "description": "Required (here or as a backend parameter default). Comma-separated keys of the snippets ConfigMap, merged in order at the top level into the realm's representation at creation: arrays append, any other value replaces.",
+              "pattern": "^[-._a-zA-Z0-9]+(,[-._a-zA-Z0-9]+)*$",
+              "type": "string"
+            }
+          },
+          "title": "keycloak driver Buckety parameters",
+          "type": "object"
+        },
+        "retentionPolicy": {
+          "default": "Retain",
+          "description": "What happens to the backend resource when this\nBuckety is deleted.\n",
+          "enum": [
+            "Retain",
+            "Delete"
+          ],
+          "type": "string"
+        },
+        "sharedWith": {
+          "description": "BucketyAccess objects in other namespaces this\nBuckety admits, by the access's namespace and role.\nAccesses in this Buckety's own namespace need no\nentry. An access is admitted when an entry selects\nits namespace and lists its role (ReadWrite only\nwhere listed). Removing an entry revokes the\naccesses it admitted. See SPEC.md section \"Sharing\nacross namespaces\".\n",
+          "items": {
+            "properties": {
+              "namespaceSelector": {
+                "description": "Namespaces whose accesses this entry admits, by\ntheir labels. Must not be empty. Select by\nkubernetes.io/metadata.name, which the API server\nsets, unless whoever may label the selected\nnamespaces is trusted with this Buckety.\n",
+                "properties": {
+                  "matchExpressions": {
+                    "items": {
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "operator": {
+                          "enum": [
+                            "In",
+                            "NotIn",
+                            "Exists",
+                            "DoesNotExist"
+                          ],
+                          "type": "string"
+                        },
+                        "values": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 256,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "operator"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 64,
+                    "type": "array"
+                  },
+                  "matchLabels": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "maxProperties": 64,
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "roles": {
+                "description": "Roles the selected namespaces' accesses may hold.",
+                "items": {
+                  "enum": [
+                    "Reader",
+                    "Writer",
+                    "ReadWrite"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "namespaceSelector",
+              "roles"
+            ],
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "backend"
+      ],
+      "type": "object"
+    },
+    "status": {
+      "properties": {
+        "backend": {
+          "description": "Sticky. Stamped at first reconcile.",
+          "type": "string"
+        },
+        "backendResourceName": {
+          "description": "Resolved name template. Sticky from first reconcile.\n",
+          "type": "string"
+        },
+        "conditions": {
+          "items": {
+            "properties": {
+              "lastTransitionTime": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "observedGeneration": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "True",
+                  "False",
+                  "Unknown"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "status",
+              "lastTransitionTime",
+              "reason",
+              "message"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "driver": {
+          "description": "Sticky. Stamped at first reconcile.",
+          "type": "string"
+        },
+        "driverBuildVersion": {
+          "description": "Full SemVer of the binary that most recently\nreconciled this resource. Informational.\n",
+          "type": "string"
+        },
+        "driverMajor": {
+          "description": "Sticky. Gates driver-version compatibility. See\nSPEC.md \"Driver versioning\".\n",
+          "type": "integer"
+        },
+        "observedGeneration": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "provenance": {
+          "description": "Created when the controller made the backend\nresource, Adopted when it claimed a pre-existing\none. Sticky. Absent on resources stamped before\nadoption tracking existed. DeleteBuckety only runs\nfor Created; see SPEC.md section \"Adoption\".\n",
+          "enum": [
+            "Created",
+            "Adopted"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Buckety (keycloak)",
+  "type": "object"
+}

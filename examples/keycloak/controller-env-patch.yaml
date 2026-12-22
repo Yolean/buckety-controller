@@ -1,0 +1,22 @@
+# The env the backend config reads, from a Secret in the controller's
+# namespace holding the controller's client in the master realm.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buckety-controller
+spec:
+  template:
+    spec:
+      containers:
+      - name: controller
+        env:
+        - name: KEYCLOAK_BUCKETY_CLIENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-buckety
+              key: client-id
+        - name: KEYCLOAK_BUCKETY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-buckety
+              key: client-secret

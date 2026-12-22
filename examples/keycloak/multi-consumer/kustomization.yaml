@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# writer.yaml is applied by assert.sh once the Buckety exists, which
+# expects admission to reject it.
+resources:
+- buckety.yaml
+- access.yaml
+- consumer-job.yaml

@@ -17,7 +17,11 @@ spec:
         # Credentials for every backing service at once; a config
         # that does not reference a variable leaves it unused. The
         # Secrets live in the controller namespace, created by
-        # backing-services/. STORAGE_EMULATOR_HOST routes the GCS
+        # backing-services/. Each is optional, so a cluster with only
+        # some of the backing services (IMPLEMENTATIONS=keycloak with
+        # backing-services/keycloak alone) still starts; a config that
+        # references a missing one fails at startup with "undefined
+        # variable". STORAGE_EMULATOR_HOST routes the GCS
         # client library to the emulator and skips ADC; it only
         # matters when a gcs backend is configured.
         env:
@@ -26,28 +30,36 @@ spec:
             secretKeyRef:
               name: minio-server
               key: root-user
+              optional: true
         - name: MINIO_ROOT_PASSWORD
           valueFrom:
             secretKeyRef:
               name: minio-server
               key: root-password
+              optional: true
         - name: VERSITYGW_ROOT_ACCESSKEY
           valueFrom:
             secretKeyRef:
               name: versitygw-server
               key: root-accesskey
+              optional: true
         - name: VERSITYGW_ROOT_SECRETKEY
           valueFrom:
             secretKeyRef:
               name: versitygw-server
               key: root-secretkey
+              optional: true
         - name: STORAGE_EMULATOR_HOST
           value: fake-gcs.blobs.svc.cluster.local:8000
-        # Optional so clusters without the MariaDB backing service
-        # (backing-services/mariadb-secret.sh not run) still start.
         - name: MYSQL_BUCKETY_PASSWORD
           valueFrom:
             secretKeyRef:
               name: mysql-buckety
               key: password
+              optional: true
+        - name: KEYCLOAK_BUCKETY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-buckety
+              key: client-secret
               optional: true

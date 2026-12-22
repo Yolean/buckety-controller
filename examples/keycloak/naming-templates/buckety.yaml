@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/buckety-keycloak.schema.json
+apiVersion: buckety.yolean.se/v1alpha1
+kind: Buckety
+metadata:
+  name: templated
+  labels:
+    yolean.se/generation: "003"
+spec:
+  backend: keycloak
+  # Starts with ${namespace}-, the backend's allowedNamePrefixes.
+  name: "${namespace}-${backend.zone}-${name}-v${label['yolean.se/generation']}"
+  retentionPolicy: Delete
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/schema/bucketyaccess-keycloak.schema.json
+# ${name} in snippets and in clientId is the resolved realm name, not
+# metadata.name: the base snippet's client is <realm>-openid.
+apiVersion: buckety.yolean.se/v1alpha1
+kind: BucketyAccess
+metadata:
+  name: templated-openid
+spec:
+  bucketyRef:
+    name: templated
+  credentialsSecretName: templated-openid
+  role: Reader
+  parameters:
+    clientId: ${name}-openid
