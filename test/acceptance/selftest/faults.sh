@@ -24,6 +24,22 @@ k() { kubectl --context "$KUBE_CONTEXT" "$@"; }
 # mariadb runs the SQL on stdin as root, in the server's pod.
 mariadb() { k -n mysql exec -i mariadb-0 -c mariadb -- mariadb -uroot --batch --skip-column-names; }
 
+# mysql_unreachable waits until the mysql Service refuses connections
+# three times in a row: a Service change takes a moment to reach the
+# node, and a pod that starts before it does is not affected by it. Any
+# error but 2002 and 2003 is an answer from the server.
+mysql_unreachable() {
+  k -n mysql exec mariadb-0 -c mariadb -- bash -c '
+    start=$(date +%s%3N) n=0
+    for _ in $(seq 1 150); do
+      e="$(mariadb -h mysql.mysql.svc.cluster.local -u nobody --connect-timeout=1 -e "SELECT 1" 2>&1)"
+      case "$e" in *"ERROR 2002"*|*"ERROR 2003"*) n=$((n + 1)) ;; *) n=0 ;; esac
+      [ $n -lt 3 ] || { echo "mysql is unreachable after $(($(date +%s%3N) - start)) ms"; exit 0; }
+      sleep 0.1
+    done
+    echo "mysql is still reachable"; exit 1'
+}
+
 controller() {
   k -n buckety scale deploy/buckety-controller --replicas="$1" >/dev/null
   if [[ "$1" == 0 ]]; then
@@ -52,6 +68,7 @@ hook() {
     ;;
   backend-unreachable/controller-down/)
     k -n mysql patch service mysql --type=merge -p '{"spec":{"selector":{"app":"nothing"}}}'
+    mysql_unreachable
     ;;
   backend-unreachable/controller-up/)
     k -n mysql patch service mysql --type=merge -p '{"spec":{"selector":{"app":"mariadb"}}}'
