@@ -23,7 +23,7 @@ import (
 
 const (
 	// loopRounds is how many rounds a running workload must complete
-	// while the controller is down.
+	// in a row before the controller goes down, and again while it is.
 	loopRounds = 5
 	// leftAlone is how long an accepted CR is watched for a status
 	// while the controller is down.
@@ -128,14 +128,15 @@ func (s *suite) offTheDataPath(ctx context.Context, runs []*backendRun) {
 	s.each(usable, func(b *backendRun) { b.afterUp(ctx) })
 }
 
-// prepareDown waits for the running workload to work, and takes the
+// prepareDown waits for the running workload to work steadily (a
+// credential may reach a backend's replicas one by one), and takes the
 // digests of the Secrets.
 func (b *backendRun) prepareDown(ctx context.Context) error {
 	var seen steps
 	err := poll(ctx, b.s.timeout, func() (bool, error) {
 		var err error
 		seen, err = b.running(ctx, loopPod)
-		return seen.ok >= 2, err
+		return seen.streak >= loopRounds, err
 	})
 	if err != nil {
 		if seen.lastFailed != "" {

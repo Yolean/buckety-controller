@@ -135,6 +135,12 @@ func (s *suite) test(ctx context.Context, backends []backend) {
 		return
 	}
 
+	defer func() {
+		if ctx.Err() != nil {
+			s.report.add(check{Backend: installation, Check: "interrupted", Result: fail, Detail: "the run was interrupted: what it did not get to is not tested"})
+		}
+	}()
+
 	var runs []*backendRun
 	for i, b := range backends {
 		if b.Test.Skip != "" {

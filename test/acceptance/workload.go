@@ -132,6 +132,8 @@ func judgeOnce(phase corev1.PodPhase, log string) (string, error) {
 type steps struct {
 	ok, failed int
 	lastFailed string
+	// streak is how many rounds worked since the last that failed.
+	streak int
 }
 
 func countSteps(log string) steps {
@@ -139,8 +141,10 @@ func countSteps(log string) steps {
 	for line := range strings.SplitSeq(log, "\n") {
 		if strings.HasPrefix(line, markerStepOK) {
 			s.ok++
+			s.streak++
 		} else if msg, ok := strings.CutPrefix(line, markerStepFail); ok {
 			s.failed++
+			s.streak = 0
 			s.lastFailed = msg
 		}
 	}

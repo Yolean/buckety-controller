@@ -70,6 +70,8 @@ kubectl -n kafka rollout status statefulset/kafka --timeout=300s
 kubectl -n keycloak rollout status deploy/keycloak --timeout=600s
 kubectl -n keycloak wait --for=condition=complete job/keycloak-bootstrap --timeout=300s
 
+# The password is expanded in the pod, from stdin.
+# shellcheck disable=SC2016
 kubectl -n buckety get secret kafka-buckety -o jsonpath='{.data.password}' | base64 -d \
   | kubectl -n kafka exec -i kafka-0 -- bash -c \
     'KAFKA_HEAP_OPTS=-Xmx128m /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 --alter --entity-type users --entity-name buckety-controller --add-config "SCRAM-SHA-512=[iterations=8192,password=$(cat)]"'

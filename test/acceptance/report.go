@@ -85,6 +85,10 @@ func (r *reporter) do(ctx context.Context, backend, driver, name string, fn func
 	switch {
 	case errors.As(err, &s):
 		c.Result, c.Detail = skip, string(s)
+	case err != nil && ctx.Err() != nil:
+		// It says nothing about the installation. test reports the
+		// interrupt itself, as a failure.
+		c.Result, c.Detail = skip, "interrupted"
 	case err != nil:
 		c.Result, c.Detail = fail, err.Error()
 	case strings.TrimSpace(detail) == "":

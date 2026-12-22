@@ -21,7 +21,8 @@ step_fail() { echo "step-failed: $*"; }
 # connection and leaves the answer in /tmp/out, and denied, which
 # tells a refused credential from any other failure. The credential
 # must be accepted first: a backend that refuses everything proves no
-# revocation.
+# revocation. The refusal must last: a credential that is revoked and
+# then made again is refused for a moment too.
 until_revoked() {
   i=0
   while :; do
@@ -32,11 +33,20 @@ until_revoked() {
   done
   accepted "the credential works before the revocation"
   start="$(date +%s)"
+  refusals=0
+  once=""
+  last="still accepted"
   while :; do
     if login; then
-      last="still accepted"
+      # Again, perhaps by a replica that has yet to learn of it.
+      [ "$refusals" = 0 ] || once=", though refused for a moment after ${refused}s"
+      refusals=0
+      last="still accepted$once"
     elif denied; then
-      ok "accepted before, refused $(($(date +%s) - start))s later"
+      [ "$refusals" != 0 ] || refused="$(($(date +%s) - start))"
+      refusals=$((refusals + 1))
+      last="refused only $refusals times"
+      [ "$refusals" -lt 4 ] || ok "accepted before, refused ${refused}s later and from then on"
     else
       last="neither accepted nor refused: $(tail -n 1 /tmp/out)"
     fi
