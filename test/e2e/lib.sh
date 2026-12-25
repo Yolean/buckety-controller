@@ -83,15 +83,16 @@ secret_value() {
 # Prints `rpk topic list` output via an ephemeral rpk pod. Output
 # is captured, not piped: under `set -o pipefail` an early `grep -q`
 # exit SIGPIPEs kubectl and fails the pipeline even on a match.
+# From the pod's log (pod_output): an empty capture would read as
+# "topic gone" in kafka_topic_absent.
 rpk_topic_list() {
   local kns="${1:-${E2E_KAFKA_NAMESPACE:-redpanda}}"
   local bootstrap="${2:-${E2E_KAFKA_BOOTSTRAP:-redpanda.${kns}.svc.cluster.local:9093}}"
   # ghcr.io/yolean/redpanda's ENTRYPOINT is rpk; pass args
   # without the leading `rpk` to avoid `rpk rpk topic ...`.
-  kc run --rm -i --restart=Never --quiet \
+  pod_output rpk-check \
     --image=ghcr.io/yolean/redpanda:v24.2.22@sha256:5132085d4fe35b0fd6ddedc7f0fe3d3ba7be12c5e3829e1a2b986cd41b1d3538 \
-    "rpk-check-$RANDOM" -- \
-    topic list --brokers "$bootstrap" </dev/null 2>&1
+    -- topic list --brokers "$bootstrap"
 }
 
 # kafka_topic_exists <topic> [kafka-namespace] [bootstrap-svc]
