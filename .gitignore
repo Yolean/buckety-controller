@@ -9,6 +9,8 @@
 *.test
 *.out
 test/e2e/.work/
+test/acceptance/selftest/.work/
+/acceptance-results.json
 
 # Go workspace
 go.work

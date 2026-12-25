@@ -1,0 +1,55 @@
+# What the acceptance suite needs, for a user or ServiceAccount that is
+# not cluster-admin. Bind both to it: the ClusterRole with a
+# ClusterRoleBinding, since the suite makes its own namespaces, and the
+# Role with a RoleBinding in the controller's namespace.
+#
+# Reading Secrets in every namespace is the wide one: RBAC cannot say
+# "the namespaces that I made". The suite reads the Secrets of its own
+# accesses, and with discovery the controller's config.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: buckety-acceptance
+rules:
+- apiGroups: [""]
+  resources: [namespaces]
+  verbs: [get, create, delete]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, create]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, create, deletecollection]
+- apiGroups: [""]
+  resources: [pods/log]
+  verbs: [get]
+# list in every namespace: --scale-to-zero refuses while others wait
+# for the controller. patch: the look at Secrets after the restart.
+- apiGroups: [buckety.yolean.se]
+  resources: [bucketies, bucketyaccesses]
+  verbs: [get, list, create, patch, delete, deletecollection]
+# Tells whether CRs are refused or stored while the controller is down.
+- apiGroups: [admissionregistration.k8s.io]
+  resources: [validatingwebhookconfigurations]
+  verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: buckety-acceptance
+  namespace: buckety
+rules:
+- apiGroups: [apps]
+  resources: [deployments]
+  verbs: [get]
+# The keycloak backends' snippets, for a client to test with.
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get]
+# Only for --scale-to-zero.
+- apiGroups: [apps]
+  resources: [deployments/scale]
+  verbs: [get, update]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [list]

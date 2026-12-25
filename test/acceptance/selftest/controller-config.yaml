@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Yolean/buckety-controller/main/pkg/config/schema/buckety-controller.schema.json
+# One backend per driver at once, and two for kadm: with per-access
+# credentials (kafka) and without (kafka-open). The backing services
+# are those of test/e2e/backing-services, and kafka.yaml here.
+backends:
+
+- name: kafka
+  driver: kadm
+  allowedNamePrefixes:
+  - ${namespace}.
+  config:
+    seedBrokers:
+    - kafka.kafka.svc.cluster.local:9095
+    clientID: buckety-controller
+    securityProtocol: SASL_SSL
+    caSecret:
+      namespace: kafka
+      name: kafka-tls
+    admin:
+      securityProtocol: SASL_SSL
+      username: buckety-controller
+      password: ${KAFKA_ADMIN_PASSWORD}
+
+- name: kafka-open
+  driver: kadm
+  config:
+    seedBrokers:
+    - redpanda.redpanda.svc.cluster.local:9093
+    clientID: buckety-controller
+
+- name: objects
+  driver: s3
+  config:
+    endpoint: http://versitygw.blobs.svc.cluster.local:9000
+    region: us-east-1
+    forcePathStyle: true
+    accessKeyID:     ${VERSITYGW_ROOT_ACCESSKEY}
+    secretAccessKey: ${VERSITYGW_ROOT_SECRETKEY}
+
+- name: gcs-objects
+  driver: gcs
+  config:
+    project: e2e-project
+    endpoint: fake-gcs.blobs.svc.cluster.local:8000
+    region: e2e-region-1
+    accessKeyID: e2e-fake-hmac-id
+    secretAccessKey: e2e-fake-hmac-secret
+
+- name: mysql
+  driver: mysql
+  config:
+    host: mysql.mysql.svc.cluster.local
+    adminUser: buckety
+    adminPassword: ${MYSQL_BUCKETY_PASSWORD}
+
+- name: realms
+  driver: keycloak
+  allowedNamePrefixes:
+  - ${namespace}-
+  parameters:
+    realm: base.json
+    passwordMinLength: "12"
+    redirectUris: https://app.example.com/*
+  config:
+    url: http://keycloak.keycloak.svc.cluster.local:8080
+    clientId: buckety
+    clientSecret: ${KEYCLOAK_BUCKETY_CLIENT_SECRET}
+    snippets:
+      configMap: realm-snippets
+      parameters:
+        passwordMinLength: {type: integer, minimum: 8, maximum: 128}
+        redirectUris: {type: stringList, pattern: '^https://[^,*]+(/\*)?$'}
+
+- name: site-mail
+  driver: mailbridge
+  config:
+    domain: example.com
+    endpoint: https://mailbridge.mail.svc.cluster.local
+    caSecretRef: {namespace: mail, name: mail-ca}
+    accountsSecretRef: {namespace: mail, name: mailbridge-accounts}
+
+- name: sendgrid-mail
+  driver: sendgrid
+  config:
+    domain: example.com
+    region: eu
+    keys:
+      a: {secretRef: sendgrid-key-a}
+      b: {secretRef: sendgrid-key-b}
+    active: a

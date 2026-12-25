@@ -1,0 +1,20 @@
+# On top of test/e2e/overlay: the default re-check cadence, as an
+# installation has it, and the Kafka admin password.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buckety-controller
+spec:
+  template:
+    spec:
+      containers:
+      - name: controller
+        args:
+        - "-c"
+        - "/etc/buckety"
+        env:
+        - name: KAFKA_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: kafka-buckety
+              key: password

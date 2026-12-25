@@ -457,6 +457,30 @@ unless only the cluster operator can label them. See
 Both kinds are namespaced. An access reaches a `Buckety` in another
 namespace only when the Buckety's `sharedWith` admits it.
 
+## Check an installation
+
+Once the controller and its backends are installed, the acceptance
+suite tells whether bucketies work in that cluster. For each backend
+in the controller's config it applies a `Buckety` and accesses in a
+namespace of its own, runs workloads that use the resource with
+nothing but the access Secret, and removes what it made:
+
+```sh
+go run ./test/acceptance --context my-cluster
+```
+
+With `--scale-to-zero` it also scales the controller down and back,
+and checks that running workloads and new pods use their resources
+meanwhile, and that the controller catches up afterwards. Do that
+when nobody needs to change a Buckety: with the webhook's
+`failurePolicy: Fail`, the API server refuses such writes while the
+controller is down, server-side applies of unchanged ones included.
+
+It installs nothing, needs no admin credential of a backing service,
+and takes a few minutes.
+[`docs/acceptance.md`](./docs/acceptance.md) has the checks, the
+settings, the permissions it needs and what it does not tell.
+
 ## Troubleshooting
 
 Standard conditions you'll see on resources:
