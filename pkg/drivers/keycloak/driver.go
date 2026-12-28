@@ -383,20 +383,14 @@ func (d *Driver) missing(ctx context.Context, realm string, req map[string]any) 
 	}
 	for _, u := range objects(req["users"]) {
 		username, _ := u["username"].(string)
-		var list []struct {
-			Username string `json:"username"`
-		}
+		// Any answer is the user: a realm with registrationEmailAsUsername
+		// finds it by its username and shows the email as its username.
+		var list []json.RawMessage
 		q := "?exact=true&briefRepresentation=true&username=" + url.QueryEscape(strings.ToLower(username))
 		if err := d.conn.do(ctx, http.MethodGet, p+"/users"+q, nil, &list); err != nil {
 			return nil, err
 		}
-		found := false
-		for _, l := range list {
-			if strings.EqualFold(l.Username, username) {
-				found = true
-			}
-		}
-		if !found {
+		if len(list) == 0 {
 			out = append(out, "user "+username)
 		}
 	}

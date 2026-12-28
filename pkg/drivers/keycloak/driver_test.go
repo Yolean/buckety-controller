@@ -31,6 +31,7 @@ var testSnippets = map[string]string{
   "roles": {"realm": [{"name": "support"}], "client": {"oauth2-proxy": [{"name": "viewer"}]}}
 }`,
 	"99-support-group.json": `{"groups": [{"name": "support"}], "users": [{"username": "Agent"}], "identityProviders": [{"alias": "corp"}]}`,
+	"dev-users.json":        `{"users": [{"username": "Agent", "email": "agent@example.com"}]}`,
 	"bad-feature.json":      `{"clients": [], "smtpServer": {}}`,
 	"skip.json":             `{"clients": [], "ifResourceExists": "OVERWRITE"}`,
 	"fixed-name.json":       `{"realm": "shop"}`,
@@ -208,6 +209,24 @@ func TestEnsureImportsMissingFeatures(t *testing.T) {
 	}
 	if len(rec.changes) != 1 || r.client("oauth2-proxy") == nil || r.client("oauth2-proxy")["secret"] == old {
 		t.Errorf("deleted client not restored: %+v", rec.changes)
+	}
+}
+
+// Keycloak finds such a realm's users by username, and shows the email as
+// their username.
+func TestEnsureFindsUsersOfEmailAsUsernameRealm(t *testing.T) {
+	env := newTestEnv(t, "")
+	p := params(map[string]string{"features": "dev-users.json"})
+	if _, err := env.ensure(t, "tenant1-shop", p); err != nil {
+		t.Fatal(err)
+	}
+	env.f.realms["tenant1-shop"].rep["registrationEmailAsUsername"] = true
+	rec, err := env.ensure(t, "tenant1-shop", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.changes) != 0 {
+		t.Errorf("imported again: %+v", rec.changes)
 	}
 }
 
