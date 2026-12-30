@@ -278,3 +278,51 @@ func TestShortName(t *testing.T) {
 		t.Errorf("%s, %s", a, b)
 	}
 }
+
+func TestConfigDirs(t *testing.T) {
+	d := func(args ...string) *appsv1.Deployment {
+		d := &appsv1.Deployment{}
+		d.Spec.Template.Spec = corev1.PodSpec{Containers: []corev1.Container{{Args: args}}}
+		return d
+	}
+	for want, args := range map[string][]string{
+		"/etc/buckety /etc/buckety.d": nil,
+		"/conf/ /conf.d":              {"-c", "/conf/"},
+		"/conf /drop":                 {"--c=/conf", "--config-d", "/drop"},
+		"/etc/buckety /drop":          {"--config-d=/drop"},
+	} {
+		if dir, dropIn := configDirs(d(args...)); dir+" "+dropIn != want {
+			t.Errorf("%v: %s %s", args, dir, dropIn)
+		}
+	}
+}
+
+// As the controller reads drop-ins: lexical order, a name defined
+// again replaces the earlier entry in its place, dot-files and other
+// suffixes skipped.
+func TestWithDropIns(t *testing.T) {
+	base, err := parseControllerConfig([]byte(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := withDropIns(base, map[string][]byte{
+		"20-db.yaml":   []byte("backends:\n- name: db\n  driver: mysql\n  config: {namePrefix: y_}\n"),
+		"10-add.yaml":  []byte("backends:\n- name: added\n  driver: s3\n- name: db\n  driver: mysql\n  config: {namePrefix: z_}\n"),
+		"..data":       []byte("not: [yaml"),
+		".hidden.yaml": []byte("backends:\n- name: hidden\n  driver: s3\n"),
+		"README.md":    []byte("backends: hunter2"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, b := range got {
+		names = append(names, b.Name)
+	}
+	if strings.Join(names, ",") != "kafka,db,added" || got[1].Config.NamePrefix != "y_" {
+		t.Errorf("got %+v", got)
+	}
+	if _, err := withDropIns(base, map[string][]byte{"50-bad.yaml": []byte("backends: hunter2")}); err == nil || !strings.Contains(err.Error(), "50-bad.yaml") || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("bad drop-in: %v", err)
+	}
+}
