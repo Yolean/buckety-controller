@@ -36,6 +36,7 @@ type fakeRealm struct {
 	clientRole map[string][]string // client id -> roles
 	idps       []string
 	users      []string
+	emails     map[string]string // username -> email
 	federation int
 }
 
@@ -127,6 +128,12 @@ func (f *fakeKeycloak) importInto(r *fakeRealm, req map[string]any) {
 	for _, u := range objects(req["users"]) {
 		if n := strings.ToLower(u["username"].(string)); !contains(r.users, n) {
 			r.users = append(r.users, n)
+			if e, ok := u["email"].(string); ok {
+				if r.emails == nil {
+					r.emails = map[string]string{}
+				}
+				r.emails[n] = e
+			}
 		}
 	}
 }
@@ -246,6 +253,9 @@ func (f *fakeKeycloak) serve(w http.ResponseWriter, req *http.Request) {
 		var out []map[string]any
 		for _, u := range r.users {
 			if u == q.Get("username") {
+				if r.rep["registrationEmailAsUsername"] == true && r.emails[u] != "" {
+					u = r.emails[u]
+				}
 				out = append(out, map[string]any{"username": u})
 			}
 		}
