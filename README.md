@@ -172,8 +172,9 @@ is not enforced at all. CRD-level CEL still enforces
 ## Configure
 
 The controller loads `buckety-controller.yaml` from a directory
-passed via `-c <dir>` (same convention as `y-cluster -c <dir>`).
-Strict YAML decode — typos in keys are a startup error.
+passed via `-c <dir>` (same convention as `y-cluster -c <dir>`),
+then any drop-ins (see *Drop-ins*). Strict YAML decode — typos in
+keys are a startup error.
 
 ### Minimal example
 
@@ -292,6 +293,40 @@ Conventions that have worked:
   consumer YAML is portable as long as a backend by that name
   exists on the target cluster. The driver behind the name can
   differ (a dev cluster might run MinIO; prod might run VersityGW).
+
+### Drop-ins
+
+As with a conf.d directory, the controller then reads every
+`*.yaml` in the directory beside `-c`'s with the suffix `.d`:
+`/etc/buckety.d` for `/etc/buckety`, or the directory that
+`--config-d` names. Files are read in lexical order, so a numeric
+prefix such as `50-` orders them. Each holds `backends:` like the
+main file and adds its entries. A backend name that a later file
+defines again replaces the earlier entry as a whole, and the
+controller logs `backend replaced by a later file` for it. A name
+repeated within one file is an error. Names that start with a dot
+are skipped, as are other suffixes; a missing directory means no
+drop-ins. Each file is decoded and `${VAR}`-substituted on its own,
+so YAML anchors don't reach across files.
+
+The release base mounts the optional Secret
+`buckety-controller-config-d` there. A kustomization adds a
+drop-in with its own key, and layers merge their keys into the one
+Secret, which keeps its content hash, so a change rolls the
+controller out:
+
+```yaml
+# a cluster on top of a base that writes buckety-controller.yaml
+secretGenerator:
+- name: buckety-controller-config-d
+  behavior: merge   # leave out in the first kustomization that adds one
+  files:
+  - 50-cluster.yaml
+```
+
+Drop-ins have a directory of their own, not a subdirectory of `-c`'s,
+because a Secret volume is read-only and can't hold another
+volume's mount point.
 
 ### Schemas
 
@@ -715,7 +750,7 @@ The full list is in [`SPEC.md`](./SPEC.md). Highlights:
   is v1alpha2 work.
 - No access to another namespace's `Buckety` without its
   `sharedWith`, and no cluster-scoped access kind.
-- No hot-reload of `buckety-controller.yaml`.
+- No hot-reload of `buckety-controller.yaml` or its drop-ins.
 
 ## Filing issues
 

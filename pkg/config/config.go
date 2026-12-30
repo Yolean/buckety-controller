@@ -1,4 +1,5 @@
-// Package config loads buckety-controller.yaml.
+// Package config loads buckety-controller.yaml, and the drop-ins
+// beside it in <dir>.d/*.yaml.
 //
 // The outer file shape (backends[].name/driver/config/defaults) is
 // known here. The `config:` block under each backend is delivered
@@ -9,7 +10,11 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -203,6 +208,19 @@ func (b Backend) ResolvedParameters(bkyName, bkyNamespace string, crParams map[s
 type Loaded struct {
 	// Backends keyed by name for O(1) lookup from reconcilers.
 	Backends map[string]Backend
+	// DropIns are the drop-in files that were read, in order.
+	DropIns []string
+	// Replaced lists each backend that a later file defined again,
+	// in the order the replacements happened.
+	Replaced []Replacement
+}
+
+// Replacement records that File defined backend Name again,
+// replacing the entry of Previous.
+type Replacement struct {
+	Name     string
+	File     string
+	Previous string
 }
 
 // RestrictsNames reports whether any backend sets
@@ -223,33 +241,99 @@ func (l *Loaded) Lookup(name string) (Backend, bool) {
 	return b, ok
 }
 
-// Load reads <dir>/buckety-controller.yaml, validates the outer
-// shape, and invokes each backend's driver factory. The factory
-// is where strict decode of the driver-specific `config:` block
-// and per-driver envsubst happens.
+// DropInDir is where Load reads drop-ins for the config directory
+// dir: its sibling with the suffix .d, so -c /etc/buckety reads
+// /etc/buckety.d/*.yaml. A sibling, not a subdirectory, because a
+// Kubernetes Secret volume is read-only and can't hold the
+// mount point of a second one.
+func DropInDir(dir string) string {
+	return filepath.Clean(dir) + ".d"
+}
+
+// Load reads <dir>/buckety-controller.yaml and the drop-ins in
+// DropInDir(dir), as LoadWithDropIns does.
 func Load(dir string) (*Loaded, error) {
-	var raw rawConfig
-	if err := yclconfig.Load(dir, Filename, &raw); err != nil {
+	return LoadWithDropIns(dir, DropInDir(dir))
+}
+
+// LoadWithDropIns reads <dir>/buckety-controller.yaml, then every
+// *.yaml in dropInDir in lexical order, as conf.d directories are
+// read. Each file is decoded, envsubst'ed and validated on its own,
+// so a YAML anchor can't reach from one file into another. Their
+// backends are concatenated: a name that a later file defines again
+// replaces the earlier entry as a whole, and a name repeated within
+// one file is an error. A missing dropInDir means no drop-ins.
+// Files whose names start with a dot are skipped, which leaves out
+// the ..data entries of a Secret or ConfigMap volume.
+//
+// Then it invokes each backend's driver factory. The factory is
+// where strict decode of the driver-specific `config:` block and
+// per-driver envsubst happens.
+func LoadWithDropIns(dir, dropInDir string) (*Loaded, error) {
+	var base rawConfig
+	if err := yclconfig.Load(dir, Filename, &base); err != nil {
 		return nil, err
 	}
-	if err := validateOuter(&raw); err != nil {
+	if err := validateEntries(&base); err != nil {
 		return nil, fmt.Errorf("%s: %w", Filename, err)
 	}
-	out := &Loaded{Backends: make(map[string]Backend, len(raw.Backends))}
-	for i, b := range raw.Backends {
+	type entry struct {
+		raw   rawBackend
+		label string
+		file  string
+	}
+	var entries []entry
+	at := map[string]int{}
+	out := &Loaded{}
+	add := func(c rawConfig, file, labelPrefix string) {
+		for i, b := range c.Backends {
+			e := entry{raw: b, label: fmt.Sprintf("%sbackends[%d] %q", labelPrefix, i, b.Name), file: file}
+			if j, ok := at[b.Name]; ok {
+				out.Replaced = append(out.Replaced, Replacement{Name: b.Name, File: file, Previous: entries[j].file})
+				entries[j] = e
+				continue
+			}
+			at[b.Name] = len(entries)
+			entries = append(entries, e)
+		}
+	}
+	add(base, Filename, "")
+	files, err := dropInFiles(dropInDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		var part rawConfig
+		if err := yclconfig.Load(dropInDir, f, &part); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dropInDir, f)
+		if err := validateEntries(&part); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		out.DropIns = append(out.DropIns, path)
+		add(part, path, path+": ")
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%s: no backends configured", Filename)
+	}
+	out.Backends = make(map[string]Backend, len(entries))
+	for _, e := range entries {
+		b := e.raw
+		label := e.label
 		factory, ok := registry.Lookup(b.Driver)
 		if !ok {
-			return nil, fmt.Errorf("backends[%d]: unknown driver %q", i, b.Driver)
+			return nil, fmt.Errorf("%s: unknown driver %q", label, b.Driver)
 		}
 		drv, err := factory(b.Config)
 		if err != nil {
-			return nil, fmt.Errorf("backends[%d] %q: %w", i, b.Name, err)
+			return nil, fmt.Errorf("%s: %w", label, err)
 		}
 		registry.UseBackendDefaults(drv, b.Defaults)
 		var parameters map[string]string
 		if len(b.Parameters) > 0 {
 			if err := yaml.UnmarshalStrict(b.Parameters, &parameters); err != nil {
-				return nil, fmt.Errorf("backends[%d] %q: parameters: %w", i, b.Name, err)
+				return nil, fmt.Errorf("%s: parameters: %w", label, err)
 			}
 		}
 		// Backend parameter defaults are validated at startup so a
@@ -265,25 +349,25 @@ func Load(dir string) (*Loaded, error) {
 		if len(params) > 0 {
 			for k, v := range params {
 				if !slices.Contains(tkeys, k) && strings.Contains(v, "${") {
-					return nil, fmt.Errorf("backends[%d] %q: parameters.%s: ${...} references are not supported here (driver %q does not declare %q as a templated parameter)", i, b.Name, k, b.Driver, k)
+					return nil, fmt.Errorf("%s: parameters.%s: ${...} references are not supported here (driver %q does not declare %q as a templated parameter)", label, k, b.Driver, k)
 				}
 			}
 			if len(tkeys) > 0 {
 				if _, err := template.ResolveParameters(params, tkeys, template.Inputs{
 					Name: "startup-check", Namespace: "startup-check", BackendDefaults: b.Defaults,
 				}); err != nil {
-					return nil, fmt.Errorf("backends[%d] %q: parameters: %w", i, b.Name, err)
+					return nil, fmt.Errorf("%s: parameters: %w", label, err)
 				}
 				params = withoutKeys(params, tkeys)
 			}
 		}
 		if err := drv.ValidateParameters(params); err != nil {
-			return nil, fmt.Errorf("backends[%d] %q: parameters: %w", i, b.Name, err)
+			return nil, fmt.Errorf("%s: parameters: %w", label, err)
 		}
 		var prefixes []string
 		if len(b.AllowedNamePrefixes) > 0 && string(b.AllowedNamePrefixes) != "null" {
 			if err := yaml.UnmarshalStrict(b.AllowedNamePrefixes, &prefixes); err != nil {
-				return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes: %w", i, b.Name, err)
+				return nil, fmt.Errorf("%s: allowedNamePrefixes: %w", label, err)
 			}
 			if prefixes == nil {
 				// An explicit empty list restricts to the annotation.
@@ -291,13 +375,13 @@ func Load(dir string) (*Loaded, error) {
 			}
 			for j, p := range prefixes {
 				if _, err := resolvePrefix(p, "startup-check", b.Defaults); err != nil {
-					return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes[%d]: %w", i, b.Name, j, err)
+					return nil, fmt.Errorf("%s: allowedNamePrefixes[%d]: %w", label, j, err)
 				}
 			}
 		}
 		if prefixes == nil {
 			if why := registry.NamePrefixesRequired(drv); why != "" {
-				return nil, fmt.Errorf("backends[%d] %q: allowedNamePrefixes is required: %s; list prefixes such as ${namespace}. or set [] to allow only those in Namespace annotations", i, b.Name, why)
+				return nil, fmt.Errorf("%s: allowedNamePrefixes is required: %s; list prefixes such as ${namespace}. or set [] to allow only those in Namespace annotations", label, why)
 			}
 		}
 		out.Backends[b.Name] = Backend{
@@ -334,10 +418,30 @@ func withoutKeys(params map[string]string, keys []string) map[string]string {
 	return out
 }
 
-func validateOuter(c *rawConfig) error {
-	if len(c.Backends) == 0 {
-		return fmt.Errorf("no backends configured")
+// dropInFiles lists the *.yaml names in dir, sorted, or none when
+// dir doesn't exist.
+func dropInFiles(dir string) ([]string, error) {
+	list, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("drop-in dir %s: %w", dir, err)
+	}
+	var names []string
+	for _, e := range list {
+		n := e.Name()
+		if strings.HasPrefix(n, ".") || !strings.HasSuffix(n, ".yaml") {
+			continue
+		}
+		names = append(names, n)
+	}
+	return names, nil
+}
+
+// validateEntries checks one file's backends: required fields, and
+// no name twice within the file.
+func validateEntries(c *rawConfig) error {
 	seen := make(map[string]struct{}, len(c.Backends))
 	for i, b := range c.Backends {
 		if b.Name == "" {

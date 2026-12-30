@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -297,4 +298,156 @@ func TestCheckName(t *testing.T) {
 	if err := only.CheckName("x.y", "a", ann("x.")); err != nil {
 		t.Errorf("annotation-only backend: %v", err)
 	}
+}
+
+// Drop-ins in <dir>.d are read after the main file in lexical
+// order. A backend defined again replaces the earlier entry as a
+// whole; names starting with a dot, as a Secret volume's ..data, and
+// other suffixes are not drop-ins.
+func TestLoadDropIns(t *testing.T) {
+	registry.Register("cfgdropin", "0.0.1", func(raw json.RawMessage) (registry.Driver, error) {
+		var c struct {
+			Fail bool `json:"fail"`
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &c); err != nil {
+				return nil, err
+			}
+		}
+		if c.Fail {
+			return nil, fmt.Errorf("refused")
+		}
+		return stubDriver{}, nil
+	})
+	write := func(t *testing.T, dir, name, y string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(y), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := func(t *testing.T) (string, string) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "buckety")
+		write(t, dir, Filename, `
+backends:
+- name: shared
+  driver: cfgdropin
+  defaults:
+    from: main
+- name: base-only
+  driver: cfgdropin
+`)
+		return dir, DropInDir(dir)
+	}
+
+	dir, d := setup(t)
+	write(t, d, "20-override.yaml", `
+backends:
+- name: shared
+  driver: cfgdropin
+  defaults:
+    from: override
+`)
+	write(t, d, "10-add.yaml", `
+backends:
+- name: added
+  driver: cfgdropin
+- name: shared
+  driver: cfgdropin
+  defaults:
+    from: add
+`)
+	write(t, d, "..data", "not: yaml: at all")
+	write(t, d, ".hidden.yaml", "backends:\n- name: hidden\n  driver: cfgdropin\n")
+	write(t, d, "README.md", "not a drop-in")
+	l, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backendSet(l); got != "added,base-only,shared" {
+		t.Errorf("backends: %s", got)
+	}
+	if from := l.Backends["shared"].Defaults["from"]; from != "override" {
+		t.Errorf("shared from %q, want the last file's", from)
+	}
+	wantDropIns := []string{filepath.Join(d, "10-add.yaml"), filepath.Join(d, "20-override.yaml")}
+	if fmt.Sprint(l.DropIns) != fmt.Sprint(wantDropIns) {
+		t.Errorf("drop-ins: %v", l.DropIns)
+	}
+	wantReplaced := []Replacement{
+		{Name: "shared", File: wantDropIns[0], Previous: Filename},
+		{Name: "shared", File: wantDropIns[1], Previous: wantDropIns[0]},
+	}
+	if fmt.Sprint(l.Replaced) != fmt.Sprint(wantReplaced) {
+		t.Errorf("replaced: %v", l.Replaced)
+	}
+
+	// Without the directory there are no drop-ins.
+	dir, _ = setup(t)
+	if l, err := Load(dir); err != nil || len(l.DropIns) != 0 || backendSet(l) != "base-only,shared" {
+		t.Errorf("no drop-in dir: %v %v", l, err)
+	}
+
+	// Errors name the drop-in.
+	for name, y := range map[string]string{
+		"duplicate": "backends:\n- name: a\n  driver: cfgdropin\n- name: a\n  driver: cfgdropin\n",
+		"driver":    "backends:\n- name: a\n  driver: nope\n",
+		"factory":   "backends:\n- name: a\n  driver: cfgdropin\n  config:\n    fail: true\n",
+		"strict":    "backend:\n- name: a\n",
+	} {
+		dir, d := setup(t)
+		write(t, d, "50-"+name+".yaml", y)
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), filepath.Join(d, "50-"+name+".yaml")) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A drop-in that replaces a backend is the one validated: the
+	// main file's entry is gone, not merged under it.
+	dir, d = setup(t)
+	write(t, d, "50-broken.yaml", "backends:\n- name: base-only\n  driver: cfgdropin\n  config:\n    fail: true\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), `50-broken.yaml: backends[0] "base-only"`) {
+		t.Errorf("replacing entry not validated: %v", err)
+	}
+
+	// The backends may all come from drop-ins.
+	dir = filepath.Join(t.TempDir(), "buckety")
+	write(t, dir, Filename, "backends: []\n")
+	write(t, DropInDir(dir), "50-all.yaml", "backends:\n- name: a\n  driver: cfgdropin\n")
+	if l, err := Load(dir); err != nil || backendSet(l) != "a" {
+		t.Errorf("all from drop-ins: %v %v", l, err)
+	}
+	// but not none at all
+	dir = filepath.Join(t.TempDir(), "buckety")
+	write(t, dir, Filename, "backends: []\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "no backends configured") {
+		t.Errorf("none: %v", err)
+	}
+
+	// An explicit directory, as --config-d gives it.
+	dir, _ = setup(t)
+	other := filepath.Join(t.TempDir(), "elsewhere")
+	write(t, other, "50-add.yaml", "backends:\n- name: elsewhere\n  driver: cfgdropin\n")
+	if l, err := LoadWithDropIns(dir, other); err != nil || backendSet(l) != "base-only,elsewhere,shared" {
+		t.Errorf("explicit drop-in dir: %v %v", l, err)
+	}
+
+	// A drop-in path that is a file, not a directory, is an error.
+	dir, d = setup(t)
+	write(t, filepath.Dir(d), filepath.Base(d), "a file")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "drop-in dir") {
+		t.Errorf("file as drop-in dir: %v", err)
+	}
+}
+
+func backendSet(l *Loaded) string {
+	names := make([]string, 0, len(l.Backends))
+	for n := range l.Backends {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ",")
 }

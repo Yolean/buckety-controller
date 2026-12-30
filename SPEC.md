@@ -116,8 +116,11 @@ driver's auth-mode=none for v1alpha1, and a known v1alpha2 task.
 Loaded via `github.com/Yolean/y-cluster/pkg/configfile.Load[T]`,
 which is exported and importable from the y-cluster Go module.
 The controller takes `-c <dir>` matching the y-cluster CLI
-convention; the directory holds a single YAML file. Suggested
-filename: `buckety-controller.yaml`.
+convention; the directory holds one YAML file,
+`buckety-controller.yaml`. Drop-ins in `<dir>.d/*.yaml` (or
+`--config-d`) follow in lexical order, each loaded the same way on
+its own; their backends are concatenated, and a name defined again
+in a later file replaces the earlier entry (README, *Drop-ins*).
 
 The y-cluster load primitive provides:
 

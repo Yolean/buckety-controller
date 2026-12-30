@@ -72,6 +72,7 @@ var version = "dev"
 func main() {
 	var (
 		configDir        string
+		dropInDir        string
 		periodicRecheck  time.Duration
 		reconcileTimeout time.Duration
 		metricsAddr      string
@@ -84,6 +85,7 @@ func main() {
 		printVersion     bool
 	)
 	flag.StringVar(&configDir, "c", "/etc/buckety", "directory containing buckety-controller.yaml")
+	flag.StringVar(&dropInDir, "config-d", "", "directory of drop-in *.yaml files, read after buckety-controller.yaml in lexical order, whose backends are added to its or replace those of the same name (default: the -c directory with the suffix .d, such as /etc/buckety.d; a missing directory means none)")
 	flag.DurationVar(&periodicRecheck, "periodic-recheck", 5*time.Minute, "how often to re-list resources for drift detection")
 	flag.DurationVar(&reconcileTimeout, "reconcile-timeout", defaultReconcileTimeout, "deadline of one reconcile pass, backend calls included; a pass that exceeds it fails with the context error and is retried with backoff, so one unresponsive backend cannot hold the controller's workers indefinitely (0 disables)")
 	flag.StringVar(&metricsAddr, "metrics-addr", ":8080", "metrics endpoint bind address")
@@ -111,13 +113,19 @@ func main() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(bucketyv1.AddToScheme(scheme))
 
-	setupLog.Info("loading config", "dir", configDir)
-	loaded, err := config.Load(configDir)
+	if dropInDir == "" {
+		dropInDir = config.DropInDir(configDir)
+	}
+	setupLog.Info("loading config", "dir", configDir, "dropInDir", dropInDir)
+	loaded, err := config.LoadWithDropIns(configDir, dropInDir)
 	if err != nil {
 		setupLog.Error(err, "config load failed")
 		os.Exit(1)
 	}
-	setupLog.Info("config loaded", "backends", backendNames(loaded))
+	for _, r := range loaded.Replaced {
+		setupLog.Info("backend replaced by a later file", "backend", r.Name, "file", r.File, "replaces", r.Previous)
+	}
+	setupLog.Info("config loaded", "backends", backendNames(loaded), "dropIns", loaded.DropIns)
 
 	mgrOpts := managerOptions(scheme, metricsAddr, healthAddr, leaderElect, lease, reconcileTimeout)
 	if enableWebhook {
