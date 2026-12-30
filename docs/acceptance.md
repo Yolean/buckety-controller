@@ -140,7 +140,8 @@ is down, `Ready` after.
 ## Settings
 
 Without `--config` the suite reads which backends there are from the
-controller's own config, in the Secret that its Deployment mounts. It
+controller's own config, in the Secret that its Deployment mounts, and
+its drop-ins, as the controller reads them (README, *Drop-ins*). It
 uses each backend's name, driver, `allowedNamePrefixes`, parameter
 defaults and the few driver keys that decide what a Buckety on it must
 look like. It neither decodes nor prints credentials.

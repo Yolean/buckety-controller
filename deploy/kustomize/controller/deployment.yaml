@@ -64,6 +64,9 @@ spec:
         - name: config
           mountPath: /etc/buckety
           readOnly: true
+        - name: config-d
+          mountPath: /etc/buckety.d
+          readOnly: true
         - name: webhook-tls
           mountPath: /var/run/buckety/webhook-tls
           readOnly: true
@@ -73,6 +76,12 @@ spec:
       - name: config
         secret:
           secretName: buckety-controller-config
+      # Drop-ins, read after buckety-controller.yaml (README, Configure). Optional: without the
+      # Secret the directory is empty.
+      - name: config-d
+        secret:
+          secretName: buckety-controller-config-d
+          optional: true
       - name: webhook-tls
         secret:
           secretName: buckety-controller-webhook-tls

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"sort"
 	"strings"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -162,79 +163,189 @@ func overlay(found, listed []backend) ([]backend, error) {
 	return out, nil
 }
 
-// readControllerConfig finds the object that the controller's config
-// directory is mounted from, and decodes the backends in it. The
-// config may hold credentials, so no error quotes it.
+// readControllerConfig finds the objects that the controller's config
+// directory and its drop-in directory are mounted from, and decodes
+// the backends in them as the controller does: buckety-controller.yaml,
+// then the drop-ins' *.yaml keys in lexical order, where a later
+// backend of the same name replaces the earlier one. The config may
+// hold credentials, so no error quotes it.
 func readControllerConfig(ctx context.Context, c client.Client, d *appsv1.Deployment) ([]backend, error) {
-	volume, err := configVolume(d)
+	dir, dropInDir := configDirs(d)
+	volume := volumeAt(d, dir)
+	if volume == nil {
+		return nil, fmt.Errorf("Deployment %s mounts no volume at its config directory", d.Name)
+	}
+	files, err := volumeFiles(ctx, c, d.Namespace, volume)
 	if err != nil {
 		return nil, err
 	}
-	var raw []byte
+	raw, ok := files[controllerConfigFile]
+	if !ok || len(raw) == 0 {
+		return nil, fmt.Errorf("volume %s has no %s", volume.Name, controllerConfigFile)
+	}
+	out, err := parseBackends(raw, controllerConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	if v := volumeAt(d, dropInDir); v != nil {
+		dropIns, err := volumeFiles(ctx, c, d.Namespace, v)
+		if err != nil {
+			return nil, err
+		}
+		out, err = withDropIns(out, dropIns)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s has no backends", controllerConfigFile)
+	}
+	return out, nil
+}
+
+// withDropIns adds the backends of each *.yaml file, in lexical order
+// of the names, to base; a name defined again replaces the earlier
+// entry in its place. Names starting with a dot are skipped, as the
+// controller skips them.
+func withDropIns(base []backend, files map[string][]byte) ([]backend, error) {
+	names := make([]string, 0, len(files))
+	for n := range files {
+		if !strings.HasPrefix(n, ".") && strings.HasSuffix(n, ".yaml") {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	out := append([]backend(nil), base...)
+	for _, n := range names {
+		bs, err := parseBackends(files[n], n)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
+			i := slices.IndexFunc(out, func(o backend) bool { return o.Name == b.Name })
+			if i < 0 {
+				out = append(out, b)
+				continue
+			}
+			out[i] = b
+		}
+	}
+	return out, nil
+}
+
+// volumeFiles reads the keys of the Secret or ConfigMap that a volume
+// is mounted from. An optional source that does not exist has none.
+func volumeFiles(ctx context.Context, c client.Client, namespace string, volume *corev1.Volume) (map[string][]byte, error) {
 	switch {
 	case volume.Secret != nil:
 		var s corev1.Secret
-		if err := c.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: volume.Secret.SecretName}, &s); err != nil {
+		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: volume.Secret.SecretName}, &s)
+		if apierrors.IsNotFound(err) && volume.Secret.Optional != nil && *volume.Secret.Optional {
+			return nil, nil
+		}
+		if err != nil {
 			return nil, err
 		}
-		raw = s.Data[controllerConfigFile]
+		return s.Data, nil
 	case volume.ConfigMap != nil:
 		var cm corev1.ConfigMap
-		if err := c.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: volume.ConfigMap.Name}, &cm); err != nil {
+		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: volume.ConfigMap.Name}, &cm)
+		if apierrors.IsNotFound(err) && volume.ConfigMap.Optional != nil && *volume.ConfigMap.Optional {
+			return nil, nil
+		}
+		if err != nil {
 			return nil, err
 		}
-		raw = []byte(cm.Data[controllerConfigFile])
+		out := make(map[string][]byte, len(cm.Data))
+		for k, v := range cm.Data {
+			out[k] = []byte(v)
+		}
+		return out, nil
 	default:
 		return nil, fmt.Errorf("volume %s is neither a Secret nor a ConfigMap", volume.Name)
 	}
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("volume %s has no %s", volume.Name, controllerConfigFile)
-	}
-	return parseControllerConfig(raw)
 }
 
+// parseControllerConfig decodes a whole config of one file.
 func parseControllerConfig(raw []byte) ([]backend, error) {
+	bs, err := parseBackends(raw, controllerConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	if len(bs) == 0 {
+		return nil, fmt.Errorf("%s has no backends", controllerConfigFile)
+	}
+	return bs, nil
+}
+
+func parseBackends(raw []byte, file string) ([]backend, error) {
 	var cfg struct {
 		Backends []backend `json:"backends"`
 	}
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("%s does not parse (the error is not shown, it may quote a credential)", controllerConfigFile)
-	}
-	if len(cfg.Backends) == 0 {
-		return nil, fmt.Errorf("%s has no backends", controllerConfigFile)
+		return nil, fmt.Errorf("%s does not parse (the error is not shown, it may quote a credential)", file)
 	}
 	return cfg.Backends, nil
 }
 
-// configVolume is the volume mounted at the directory of the
-// controller's -c argument.
-func configVolume(d *appsv1.Deployment) (*corev1.Volume, error) {
-	spec := d.Spec.Template.Spec
-	for _, c := range spec.Containers {
-		dir := "/etc/buckety"
+// configDirs are the controller's -c directory and its drop-in
+// directory: --config-d, else the -c directory with the suffix .d.
+func configDirs(d *appsv1.Deployment) (string, string) {
+	dir, dropInDir := "/etc/buckety", ""
+	for _, c := range d.Spec.Template.Spec.Containers {
 		for i, a := range c.Args {
 			flag := strings.TrimLeft(a, "-")
 			if flag == a {
 				continue
 			}
-			if v, ok := strings.CutPrefix(flag, "c="); ok {
+			value := func(name string) (string, bool) {
+				if v, ok := strings.CutPrefix(flag, name+"="); ok {
+					return v, true
+				}
+				if flag == name && i+1 < len(c.Args) {
+					return c.Args[i+1], true
+				}
+				return "", false
+			}
+			if v, ok := value("c"); ok {
 				dir = v
-			} else if flag == "c" && i+1 < len(c.Args) {
-				dir = c.Args[i+1]
+			} else if v, ok := value("config-d"); ok {
+				dropInDir = v
 			}
 		}
+	}
+	if dropInDir == "" {
+		dropInDir = path.Clean(dir) + ".d"
+	}
+	return dir, dropInDir
+}
+
+// configVolume is the volume mounted at the directory of the
+// controller's -c argument.
+func configVolume(d *appsv1.Deployment) (*corev1.Volume, error) {
+	dir, _ := configDirs(d)
+	if v := volumeAt(d, dir); v != nil {
+		return v, nil
+	}
+	return nil, fmt.Errorf("Deployment %s mounts no volume at its config directory", d.Name)
+}
+
+// volumeAt is the volume that a container mounts at dir, or nil.
+func volumeAt(d *appsv1.Deployment, dir string) *corev1.Volume {
+	spec := d.Spec.Template.Spec
+	for _, c := range spec.Containers {
 		for _, m := range c.VolumeMounts {
 			if path.Clean(m.MountPath) != path.Clean(dir) {
 				continue
 			}
 			for i := range spec.Volumes {
 				if spec.Volumes[i].Name == m.Name {
-					return &spec.Volumes[i], nil
+					return &spec.Volumes[i]
 				}
 			}
 		}
 	}
-	return nil, fmt.Errorf("Deployment %s mounts no volume at its config directory", d.Name)
+	return nil
 }
 
 // onEmulator reports whether the controller's gcs client is pointed at
